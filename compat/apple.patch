@@ -1,0 +1,139 @@
+diff --git a/Sources/Coda/Core/Decryption/EncryptedAudio.swift b/Sources/Coda/Core/Decryption/EncryptedAudio.swift
+--- a/Sources/Coda/Core/Decryption/EncryptedAudio.swift
++++ b/Sources/Coda/Core/Decryption/EncryptedAudio.swift
+@@ -377,3 +377,22 @@
+         for file in sorted.dropFirst(kept - 1) { try? manager.removeItem(at: file) }
+     }
+ }
++
++extension URL {
++    var publicMediaHeaders: [String: String] {
++        guard scheme?.lowercased() == "https", port == nil || port == 443,
++              let domain = host?.lowercased(),
++              domain.hasSuffix(".bilivideo.com") || domain.hasSuffix(".bilivideo.cn") ||
++              domain.hasSuffix(".bilivideo.net") ||
++              (domain.hasPrefix("upos-") && domain.hasSuffix(".akamaized.net")) else { return [:] }
++        return ["Referer": "https://www.bilibili.com/", "Origin": "https://www.bilibili.com",
++                "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36"]
++    }
++}
++
++extension URLRequest {
++    mutating func applyMediaOrigin() {
++        guard let url else { return }
++        for (field, value) in url.publicMediaHeaders { setValue(value, forHTTPHeaderField: field) }
++    }
++}
+diff --git a/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/RemoteAudioSource.swift b/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/RemoteAudioSource.swift
+--- a/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/RemoteAudioSource.swift
++++ b/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/RemoteAudioSource.swift
+@@ -131,7 +131,7 @@
+             qishuiDecryptor = nil
+             qishuiInitialData = nil
+             self.url = url
+-            additionalRequestHeaders = httpHeaders
++            additionalRequestHeaders = httpHeaders.merging(url.publicMediaHeaders) { _, origin in origin }
+         }
+         self.httpMethod = httpMethod
+         self.httpBody = httpBody
+diff --git a/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/Mp4/RemoteMp4Restructure.swift b/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/Mp4/RemoteMp4Restructure.swift
+--- a/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/Mp4/RemoteMp4Restructure.swift
++++ b/Sources/Coda/Core/Player/Streaming/Playback/Audio Source/Mp4/RemoteMp4Restructure.swift
+@@ -134,6 +134,7 @@
+ 
+     private func urlForPartialContent(with url: URL, offset: Int) -> URLRequest {
+         var urlRequest = URLRequest(url: url)
++        urlRequest.applyMediaOrigin()
+         urlRequest.networkServiceType = .avStreaming
+         urlRequest.cachePolicy = .reloadIgnoringLocalCacheData
+         urlRequest.timeoutInterval = 60
+diff --git a/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift b/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
+--- a/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
++++ b/Sources/Coda/Core/Player/AudioSources/CustomSource/CustomAudioSource.swift
+@@ -746,6 +746,7 @@
+         var request = URLRequest(url: url, timeoutInterval: 8)
+         if ranged { request.setValue("bytes=0-41", forHTTPHeaderField: "Range") }
+         request.setValue(lxUserAgent, forHTTPHeaderField: "User-Agent")
++        request.applyMediaOrigin()
+         guard let (bytes, response) = try? await probeSession.bytes(for: request),
+               let http = response as? HTTPURLResponse else { return .unknown }
+         guard (200...299).contains(http.statusCode) else {
+@@ -792,6 +793,7 @@
+         var request = URLRequest(url: url, timeoutInterval: 8)
+         request.setValue("bytes=\(offset)-\(offset + 41)", forHTTPHeaderField: "Range")
+         request.setValue(lxUserAgent, forHTTPHeaderField: "User-Agent")
++        request.applyMediaOrigin()
+         guard let (bytes, response) = try? await probeSession.bytes(for: request),
+               (response as? HTTPURLResponse)?.statusCode == 206 else { return nil }
+         var data = Data()
+diff --git a/Sources/Coda/Core/Player/CachingAudioResourceLoader.swift b/Sources/Coda/Core/Player/CachingAudioResourceLoader.swift
+--- a/Sources/Coda/Core/Player/CachingAudioResourceLoader.swift
++++ b/Sources/Coda/Core/Player/CachingAudioResourceLoader.swift
+@@ -284,6 +284,7 @@
+             return
+         }
+         var request = URLRequest(url: remoteURL)
++        request.applyMediaOrigin()
+         request.cachePolicy = .reloadIgnoringLocalCacheData
+         let rangeValue: String
+         if pending.requestsAllDataToEnd {
+@@ -315,6 +316,7 @@
+ 
+     private func startNetworkRequest(for scheduledRange: ByteRangePlanner.ScheduledRange) {
+         var request = URLRequest(url: remoteURL)
++        request.applyMediaOrigin()
+         request.cachePolicy = .reloadIgnoringLocalCacheData
+         request.setValue(
+             "bytes=\(scheduledRange.range.lowerBound)-\(scheduledRange.range.upperBound - 1)",
+@@ -332,6 +334,7 @@
+               pending.deliveredOffset < pendingRange.upperBound else { return }
+         let range = pending.deliveredOffset..<pendingRange.upperBound
+         var request = URLRequest(url: remoteURL)
++        request.applyMediaOrigin()
+         request.cachePolicy = .reloadIgnoringLocalCacheData
+         request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range")
+         let task = session.dataTask(with: request)
+diff --git a/Sources/Coda/Core/Player/QueuePrefetcher.swift b/Sources/Coda/Core/Player/QueuePrefetcher.swift
+--- a/Sources/Coda/Core/Player/QueuePrefetcher.swift
++++ b/Sources/Coda/Core/Player/QueuePrefetcher.swift
+@@ -251,6 +251,7 @@
+             let lock = try ContentDecryption.fileLock(for: source.url)
+             let remoteURL = ContentDecryption.remote(source.url)
+             var urlRequest = URLRequest(url: NeteaseCDNHost.preferred(for: remoteURL))
++            urlRequest.applyMediaOrigin()
+             urlRequest.allowsExpensiveNetworkAccess = false
+             urlRequest.allowsConstrainedNetworkAccess = false
+             if lock != nil {
+diff --git a/Sources/Coda/Core/Player/PlaybackBitrate.swift b/Sources/Coda/Core/Player/PlaybackBitrate.swift
+--- a/Sources/Coda/Core/Player/PlaybackBitrate.swift
++++ b/Sources/Coda/Core/Player/PlaybackBitrate.swift
+@@ -26,6 +26,7 @@
+         var request = URLRequest(url: ContentDecryption.remote(url))
+         request.setValue("bytes=0-0", forHTTPHeaderField: "Range")
+         request.setValue(CustomAudioSource.lxUserAgent, forHTTPHeaderField: "User-Agent")
++        request.applyMediaOrigin()
+         guard let (bytes, response) = try? await session.bytes(for: request) else { return nil }
+         // Only the headers are wanted, even from a server that ignores the range.
+         bytes.task.cancel()
+diff --git a/Sources/Coda/Core/Player/WholeFileDownload.swift b/Sources/Coda/Core/Player/WholeFileDownload.swift
+--- a/Sources/Coda/Core/Player/WholeFileDownload.swift
++++ b/Sources/Coda/Core/Player/WholeFileDownload.swift
+@@ -26,6 +26,7 @@
+         }
+         var request = URLRequest(url: url)
+         request.setValue(CustomAudioSource.lxUserAgent, forHTTPHeaderField: "User-Agent")
++        request.applyMediaOrigin()
+         let (temporary, response) = try await session.download(for: request)
+         defer { try? FileManager.default.removeItem(at: temporary) }
+         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+diff --git a/Sources/Coda/Core/API/Shared/AudioQualityCheck.swift b/Sources/Coda/Core/API/Shared/AudioQualityCheck.swift
+--- a/Sources/Coda/Core/API/Shared/AudioQualityCheck.swift
++++ b/Sources/Coda/Core/API/Shared/AudioQualityCheck.swift
+@@ -61,6 +61,7 @@
+         guard let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+               url.host != nil else { return nil }
+         var request = URLRequest(url: url, timeoutInterval: 5)
++        request.applyMediaOrigin()
+         request.setValue("bytes=0-41", forHTTPHeaderField: "Range")
+         guard let (bytes, response) = try? await session.bytes(for: request),
+               let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return nil }

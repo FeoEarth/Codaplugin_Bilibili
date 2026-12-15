@@ -1,0 +1,23 @@
+{
+  "name": "codaplugin-bilibili",
+  "private": true,
+  "version": "1.0.0",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "npm run check && node scripts/build.mjs",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "live": "npm run build && node scripts/live.mjs",
+    "stage-release": "npm test && node scripts/stage-release.mjs",
+    "engines": "npm run build && node scripts/engines.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "fflate": "0.8.4",
+    "typescript": "5.9.3"
+  }
+}

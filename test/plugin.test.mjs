@@ -1,0 +1,154 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import { load, manifest, files } from '../scripts/runtime.mjs'
+
+const bvid = 'BV1q4FTeBEMj'
+const song = { id: bvid + ':42', title: '曲名', durationMs: 100000, artists: '艺人' }
+const nav = { wbi_img: { img_url: 'https://i.test/7cd084941338484aae1ad9425b84077c.png',
+  sub_url: 'https://i.test/4932caff0ff746eab6f01bf08b70ac45.png' } }
+const ok = (data, code = 0) => Response.json({ code, data })
+const video = { bvid, aid: 123, cid: 42, title: '曲名', owner: { name: '投稿人', mid: 3 },
+  pages: [{ page: 1, part: '曲名', cid: 42, duration: 100 }] }
+const logged = { SESSDATA: 'test%2Cvalue', bili_jct: 'a'.repeat(32), DedeUserID: '24', userid: '24' }
+
+test('the ZIP activates synchronously and declares the exact capability set', () => {
+  const app = load(() => assert.fail(), 'ios', { openWebSession() {} })
+  assert.deepEqual(Object.keys(app.source.capabilities).sort(), [...manifest.sources[0].requires].sort())
+  assert.equal(app.source.id, manifest.id)
+  assert.ok(files[manifest.sources[0].mark.image])
+  assert.equal(JSON.parse(readFileSync('dist/index.json')).plugins[0].sha256,
+    createHash('sha256').update(readFileSync('dist/bilibili.codaplugin')).digest('hex'))
+  assert.equal(typeof app.cap('auth').webLogin, 'function')
+  app.close()
+})
+
+test('stable multi-P identity, version tags and credential-free short links', async () => {
+  let reads = 0
+  const app = load(async (url, o) => {
+    if (url.includes('/spi')) return ok({})
+    if (url.includes('b23.tv')) {
+      assert.equal(o.redirect, 'manual')
+      assert.ok(!o.cookies && !o.headers.Cookie)
+      return Response.redirect('https://www.bilibili.com/video/' + bvid + '?p=2')
+    }
+    reads++
+    return ok({ ...video, videos: 2, pages: [...video.pages, { cid: 43, page: 2, part: '曲名（翻唱·现场）', duration: 90 }] })
+  })
+  await app.cap('auth').restoreSession(logged)
+  const search = key => app.cap('search').searchSongs(key, 5, 0)
+  const [all, p] = await Promise.all([search(bvid), search('https://b23.tv/abc123')])
+  assert.equal(reads, 1)
+  assert.equal(all.items[1].id, p.items[0].id)
+  assert.equal(p.items[0].durationMs, 90000)
+  assert.deepEqual([...p.items[0].data.versions], ['翻唱', '现场'])
+  assert.equal(p.items[0].data.singer, '')
+  assert.match(p.items[0].artists[0].name, /UP主/)
+  await assert.rejects(search(bvid + '?p=9'), { code: 'not-found' })
+  app.close()
+})
+
+test('WBI, coalescing, expiry, permission boundaries and rejection of mixed streams', async () => {
+  let resolutions = 0, probes = 0
+  const app = load(async (url, opts) => {
+    if (url.includes('/nav')) return ok(nav)
+    if (url.includes('/playurl')) {
+      const [unsigned, signature] = new URL(url).search.slice(1).split('&w_rid=')
+      assert.equal(createHash('md5').update(unsigned + 'ea1db124af3c7062474693fa704f4ff8').digest('hex'), signature)
+      const expired = ++resolutions === 1 ? '?deadline=1' : ''
+      return ok({ timelength: 100000, dash: { audio: [{ mimeType: 'audio/mp4', codecs: 'mp4a.40.2',
+        bandwidth: 160000, baseUrl: 'https://a.bilivideo.com/file' + expired,
+        backupUrl: ['https://a.bilivideo.com.evil.org/file', 'https://b.bilivideo.com/file' + expired] }] } })
+    }
+    probes++
+    assert.ok(!opts.cookies && !opts.headers.Cookie && !opts.headers.Authorization)
+    assert.equal(opts.headers.Range, 'bytes=0-4095')
+    assert.match(url, /^https:\/\/[ab]\.bilivideo\.com\/file$/)
+    const buf = Buffer.alloc(4096)
+    buf.write('ftyp.....moov....soun....mp4a' + (url.includes('//a.') ? 'vide' : ''), 4)
+    return new Response(buf, { status: 206, headers: { 'Content-Range': 'bytes 0-4095/2000000' } })
+  })
+  await app.cap('auth').restoreSession(logged)
+  const player = app.cap('playback.audio')
+  const [result, other] = await Promise.all([player.getAudioSource(song, 'lossless'), player.getAudioSource(song, 'lossless')])
+  assert.equal(result.url, 'https://b.bilivideo.com/file')
+  assert.equal(other.quality, 'higher')
+  assert.equal(resolutions, 2)
+  assert.equal(probes, 2)
+  await assert.rejects(player.getAudioSource({ ...song, source: 'qq' }, 'higher'), { code: 'not-found' })
+  app.close()
+})
+
+test('authentication, CSRF, no replay of failed writes and cancellation on logout', async () => {
+  let writes = 0, finish
+  const app = load(async (url, opts) => {
+    if (url.includes('folder/add')) {
+      assert.equal(opts.form.csrf, logged.bili_jct)
+      assert.equal(opts.form.privacy, '1')
+      assert.ok(opts.headers.Cookie.includes('SESSDATA=test%2Cvalue'))
+      writes++
+      return new Response('', { status: 503 })
+    }
+    return new Promise(resolve => { finish = resolve })
+  })
+  const login = app.cap('auth')
+  await assert.rejects(app.cap('library').getUserPlaylists(), { code: 'auth-required' })
+  await login.restoreSession(logged)
+  await assert.rejects(app.cap('mutations').createPlaylist('test', true), { code: 'network' })
+  assert.equal(writes, 1)
+  const pending = app.cap('search').searchSongs(bvid, 10, 0)
+  while (!finish) await new Promise(resolve => setTimeout(resolve, 10))
+  await login.logout()
+  finish(ok(video))
+  await assert.rejects(pending, { code: 'cancelled' })
+  app.close()
+})
+
+test('verification prompts are not treated as empty results or retried', async () => {
+  let searches = 0
+  const app = load(async url => {
+    if (url.includes('/spi')) return ok({ b_3: 'device' })
+    searches++
+    return ok({ v_voucher: 'challenge' })
+  })
+  for (const term of ['a', 'b']) await assert.rejects(app.cap('search').searchSongs(term, 1, 0), { code: 'rate-limited' })
+  assert.equal(searches, 1)
+  app.close()
+})
+
+test('ordinary subtitles are ignored and labelled lyric timing is preserved', async () => {
+  for (const label of ['中文', '歌词']) {
+    const app = load(async url => {
+      if (url.includes('/spi')) return ok({ b_3: 'device' })
+      if (url.includes('/nav')) return ok(nav, -101)
+      if (url.includes('/view')) return ok(video)
+      if (url.includes('/v2?')) return ok({ cid: 42, bvid, subtitle: { subtitles: [
+        { lan_doc: label, subtitle_url: '//i0.hdslb.com/bfs/lyrics' }
+      ] } })
+      assert.equal(label, '歌词')
+      return Response.json({ body: [1.001, 2.5, 4].map(from => ({ from, content: '词' })) })
+    })
+    const result = await app.cap('lyrics').getLyrics(song)
+    assert.equal(result.lrc, label === '中文' ? undefined : '[00:01.001]词\n[00:02.500]词\n[00:04.000]词')
+    assert.equal(result.main, undefined)
+    app.close()
+  }
+})
+
+test('web authorization requests both parent-domain session and CSRF cookies', async () => {
+  assert.ok(manifest.hosts.includes('bilibili.com'))
+  const app = load(async (url, opts) => {
+    assert.ok(url.endsWith('/nav'))
+    assert.ok(opts.headers.Cookie.includes('SESSDATA=') && opts.headers.Cookie.includes('bili_jct='))
+    return ok({ isLogin: true, mid: 24, uname: 'user' })
+  }, 'android', {
+    async openWebSession({ finish }) {
+      return { url: 'https://passport.bilibili.com', cookies: finish.cookie.map(name =>
+        ({ name, domain: '.bilibili.com', value: logged[name] })) }
+    }
+  })
+  const result = await app.cap('auth').webLogin()
+  assert.equal(result.credentials.userid, '24')
+  app.close()
+})

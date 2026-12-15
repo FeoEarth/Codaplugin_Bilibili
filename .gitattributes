@@ -1,0 +1,4 @@
+* text=auto eol=lf
+*.codaplugin binary
+
+*.patch whitespace=-blank-at-eol

@@ -1,0 +1,26 @@
+diff --git a/app/src/main/java/org/feoearth/coda/plugins/PluginMedia.kt b/app/src/main/java/org/feoearth/coda/plugins/PluginMedia.kt
+--- a/app/src/main/java/org/feoearth/coda/plugins/PluginMedia.kt
++++ b/app/src/main/java/org/feoearth/coda/plugins/PluginMedia.kt
+@@ -92,0 +93 @@
++                request = request.withMediaOrigin()
+@@ -234,0 +236,14 @@
++
++private fun okhttp3.Request.withMediaOrigin(): okhttp3.Request {
++    // Recompute on each authorized hop. Never accept script-supplied headers.
++    val builder = newBuilder().removeHeader("Origin").removeHeader("Referer")
++    val host = url.host
++    val cdn = host.endsWith(".bilivideo.com") || host.endsWith(".bilivideo.cn") ||
++        host.endsWith(".bilivideo.net") || host.startsWith("upos-") && host.endsWith(".akamaized.net")
++    if (url.isHttps && url.port == 443 && cdn) {
++        builder.header("Origin", "https://www.bilibili.com")
++            .header("Referer", "https://www.bilibili.com/")
++            .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36")
++    }
++    return builder.build()
++}
+diff --git a/app/src/main/java/org/feoearth/coda/PlaybackResolutionScheduler.kt b/app/src/main/java/org/feoearth/coda/PlaybackResolutionScheduler.kt
+--- a/app/src/main/java/org/feoearth/coda/PlaybackResolutionScheduler.kt
++++ b/app/src/main/java/org/feoearth/coda/PlaybackResolutionScheduler.kt
+@@ -405,0 +406,2 @@
++    if (name == "deadline") return@firstNotNullOfOrNull field.substringAfter('=', "")
++        .toLongOrNull()?.takeIf { it in 1..9_999_999_999L }?.times(1000L)

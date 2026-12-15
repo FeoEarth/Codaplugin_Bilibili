@@ -1,0 +1,62 @@
+name: Build Bilibili
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Create a new GitHub Release from main after checks
+        default: false
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bilibili-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'FeoEarth/Codaplugin_Bilibili'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - run: npm ci
+      - run: npm test
+      - id: version
+        run: |
+          for file in bilibili.codaplugin index.json update.json SHA256SUMS; do
+            cmp "$file" "dist/$file"
+          done
+          (cd dist && sha256sum --check SHA256SUMS)
+          node -e 'const {version}=require("./package.json"); if(!/^\d+\.\d+\.\d+$/.test(version)) process.exit(1); console.log("tag=v"+version)' >> "$GITHUB_OUTPUT"
+
+  release:
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$TAG" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Bilibili $TAG" --notes-file VERIFICATION.md \
+            bilibili.codaplugin index.json update.json SHA256SUMS assets/icon.png

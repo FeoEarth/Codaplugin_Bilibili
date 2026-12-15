@@ -1,0 +1,40 @@
+{
+  "coda": 1,
+  "id": "bilibili",
+  "name": "Bilibili",
+  "version": "1.0.0",
+  "author": "FeoEarth",
+  "description": {
+    "zh-Hans": "听哔哩哔哩音乐区、热歌、合集与多 P 视频，支持扫码登录和收藏夹同步。",
+    "zh-Hant": "聽嗶哩嗶哩音樂區、熱門歌曲、合集與多 P 影片，支援掃碼登入和收藏夾同步。",
+    "en": "Bilibili music, trending tracks, multi-part videos, QR login and favorites."
+  },
+  "host": ">=0.1.7",
+  "main": "index.js",
+  "assets": "assets",
+  "permissions": ["net", "ui.web"],
+  "hosts": [
+    "bilibili.com", "api.bilibili.com", "passport.bilibili.com", "www.bilibili.com", "s.search.bilibili.com",
+    "b23.tv", "bili2233.cn", "*.hdslb.com", "*.biliimg.com",
+    "*.bilivideo.com", "*.bilivideo.cn", "*.bilivideo.net", "*.akamaized.net"
+  ],
+  "repository": "https://github.com/FeoEarth/Codaplugin_Bilibili",
+  "bugs": "https://github.com/FeoEarth/Codaplugin_Bilibili/issues",
+  "updateURL": "https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/update.json",
+  "sources": [{
+    "id": "bilibili",
+    "name": "Bilibili",
+    "shortName": "B站",
+    "mark": {
+      "glyph": "5 2 m 6.5 0.5 l 10 4 l 14 4 l 17.5 0.5 l 19 2 l 17 4 l 19 4 l 21.2 4 23 5.8 23 8 c 23 18 l 23 20.2 21.2 22 19 22 c 5 22 l 2.8 22 1 20.2 1 18 c 1 8 l 1 5.8 2.8 4 5 4 c 7 4 l h 5 6.5 m 4.2 6.5 3.5 7.2 3.5 8 c 3.5 18 l 3.5 18.8 4.2 19.5 5 19.5 c 19 19.5 l 19.8 19.5 20.5 18.8 20.5 18 c 20.5 8 l 20.5 7.2 19.8 6.5 19 6.5 c h 6 11 m 8 11 l 8 15 l 6 15 l h 11 8 m 13 8 l 13 18 l 11 18 l h 16 10 m 18 10 l 18 16 l 16 16 l h",
+      "image": "assets/icon.png",
+      "palette": ["#FB7299", "#FF94B5", "#CA356C", "#00AEEC"]
+    },
+    "requires": [
+      "auth@1", "search@1", "songs@1", "playback.audio@1", "lyrics@1", "library@1",
+      "catalog@1", "mutations@1", "recommendations@1", "explore@1",
+      "coda.home@1", "coda.charts@1", "coda.comments@1"
+    ],
+    "enableNotice": "非官方插件。请遵守平台条款和版权限制。部分音频 CDN 需要宿主支持请求头。喜欢和收藏作用于整个视频，包括所有分 P。"
+  }]
+}
