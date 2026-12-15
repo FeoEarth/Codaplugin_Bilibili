@@ -1,4 +1,8 @@
-# 宿主的音频请求头
+# 宿主兼容补丁
+
+四端共用同一个插件包。这里的补丁供宿主维护者使用，安装插件不会改动 App。
+
+## 音频请求头
 
 SDK v1 只把音频 URL 交给播放器。插件会用 4 KiB 的 Range 请求检查主备地址，优先选无需额外请求头的 CDN。Apple 和 Windows 路径再用 1 KiB 的尾段检查开放区间请求。部分 CDN 只接受带固定 Referer、Origin 和浏览器 User-Agent 的请求，这时需要宿主补丁。
 
@@ -19,4 +23,15 @@ node compat/apply.mjs android /path/to/Coda_Android --apply
 
 补丁按 HTTPS 目标域名决定固定头，不读取插件提供的任意头或账号 Cookie。Android 和 Windows 逐跳重新检查，并识别 URL 的 `deadline`。Apple 覆盖探测、预取、缓存读取和流式播放。Android 现有的 `boundedRanges` 和 `refreshAudio` 扩展只在该平台使用。
 
-三份补丁已在对应提交检查并在源码副本应用。Android 的读取器和补丁中的 Kotlin 请求头函数已独立编译，用真实 CDN 测过。未编译整套宿主，未做真机测试。补丁与宿主使用同一 AGPL 许可，Apple 补丁的上下文来自 Coda 贡献者。
+## 搜索人机验证
+
+原版宿主限制交互网页出现的位置。要让用户直接在搜索里答题，在上面的命令中加上 `--verification`，会一起检查或应用音频头和验证补丁。以 Apple 宿主为例。
+
+```sh
+node compat/apply.mjs apple /path/to/Coda --verification
+node compat/apply.mjs apple /path/to/Coda --verification --apply
+```
+
+只有 Bilibili 单曲搜索第一页的 `B站验证` 指令会启用验证窗口，最长 210 秒。使用隔离的网页环境，保留原有权限检查。Android 和 Windows 还要允许交互登录页面。账号 Cookie 和验证凭据留在插件网络层，极验页面仅接收出题参数。关闭窗口会取消当前验证。
+
+Android 的读取器和音频请求头函数已独立编译并用真实 CDN 测过。验证范围详见[发布记录](../VERIFICATION.md)。补丁与宿主使用同一 AGPL 许可，Apple 补丁的上下文来自 Coda 贡献者。

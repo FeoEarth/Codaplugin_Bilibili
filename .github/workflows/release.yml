@@ -58,5 +58,5 @@ jobs:
           sha256sum --check SHA256SUMS
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Bilibili $TAG" --notes-file VERIFICATION.md \
+            --title "Bilibili $TAG" --notes-file RELEASE.md \
             bilibili.codaplugin index.json update.json SHA256SUMS assets/icon.png
