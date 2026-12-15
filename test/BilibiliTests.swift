@@ -62,10 +62,20 @@ import UIKit
             let stream = try await app.call("playback.audio@1", "getAudioSource", PluginModels.json(song), "exhigh")
             let url = try #require(ScriptAudioSource.stream(stream))
             var request = URLRequest(url: url)
+            #if CODA_BILI_COMPAT
+            request.applyMediaOrigin()
+            #expect(request.value(forHTTPHeaderField: "Referer") == "https://www.bilibili.com/")
+            #expect(request.value(forHTTPHeaderField: "Cookie") == nil)
+            #endif
             request.setValue("bytes=0-", forHTTPHeaderField: "Range")
             let (audio, response) = try await URLSession.shared.data(for: request)
             try #require((response as? HTTPURLResponse)?.statusCode == 206)
-            #expect(audio.count == stream["size"]?.int)
+            try #require(audio.count == stream["size"]?.int)
+            let middle = audio.count / 2
+            request.setValue("bytes=\(middle)-", forHTTPHeaderField: "Range")
+            let (suffix, seekResponse) = try await URLSession.shared.data(for: request)
+            try #require((seekResponse as? HTTPURLResponse)?.statusCode == 206)
+            #expect(suffix.elementsEqual(audio.dropFirst(middle)))
             let local = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
             try audio.write(to: local)
             defer { try? FileManager.default.removeItem(at: local) }
