@@ -21,7 +21,7 @@ node compat/apply.mjs android /path/to/Coda_Android
 node compat/apply.mjs android /path/to/Coda_Android --apply
 ```
 
-补丁按 HTTPS 目标域名决定固定头，不读取插件提供的任意头或账号 Cookie。Android 和 Windows 逐跳重新检查，并识别 URL 的 `deadline`。Apple 覆盖探测、预取、缓存读取和流式播放。Android 现有的 `boundedRanges` 和 `refreshAudio` 扩展只在该平台使用。
+补丁按 HTTPS 目标域名决定固定头，不读取插件提供的任意头或账号 Cookie。Android 和 Windows 逐跳重新检查，并识别 URL 的 `deadline`。Apple 覆盖探测、预取、缓存读取和流式播放。起播和预取没有指定范围时，默认从第一个字节读取（`Range: bytes=0-`），保留播放器指定的探测和跳转范围。Android 现有的 `boundedRanges` 和 `refreshAudio` 扩展只在该平台使用。
 
 ## 搜索人机验证
 
