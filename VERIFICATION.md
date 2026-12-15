@@ -1,6 +1,6 @@
 # Bilibili 1.2.0
 
-[下载通用安装包](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.2.0/bilibili.codaplugin) · [订阅源](https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/index.json) · [宿主兼容说明](https://github.com/FeoEarth/Codaplugin_Bilibili/tree/v1.2.0/compat)
+[下载通用安装包](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.2.0/bilibili.codaplugin) · [订阅源](https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/index.json) · [宿主兼容说明](compat/README.md)
 
 - 更新后刷新一次音乐库。收藏夹优先使用 B 站封面，缺图时从有效投稿补图。空收藏夹保留默认图。
 - 搜索结果批量读取 CID，合并重复查询，输入联想等停顿后再请求。限流会提示等待时间，人机验证会提示搜索 `B站验证`。原版宿主和带补丁宿主的操作见[搜索遇到验证](https://github.com/FeoEarth/Codaplugin_Bilibili/tree/v1.2.0#搜索遇到验证)。
@@ -10,7 +10,8 @@
 
 | 项目 | 结果 |
 | --- | --- |
-| iOS | iPhone 17 Pro 模拟器（iOS 26.2）已验证原版 Coda 的插件加载、登录入口注册、封面解码、多 P 导入和录音匹配。测试 CDN 在没有播放请求头时返回 403。带音频请求头和验证补丁的宿主首轮遇到 CDN 证书错误。保留系统证书校验，在另一台运行器上[三项测试全部通过](https://github.com/FeoEarth/Codaplugin_Bilibili/actions/runs/49648282605)，包括整条音轨、从中点请求的内容逐字节比对和 AVFoundation 从第 152 秒开始解码。未做真机手势测试。 |
+| iOS 原版 | Coda 0.1.7 能加载插件、注册登录入口、解码封面、导入多 P 和匹配录音。未传媒体请求头时，部分 CDN [返回 403](https://github.com/FeoEarth/Codaplugin_Bilibili/actions/runs/49642381429)。 |
+| iOS 加补丁 | iPhone 17 Pro 模拟器（iOS 26.2）使用[这次测试的宿主补丁](https://github.com/FeoEarth/Codaplugin_Bilibili/tree/ecdafe49fb45b85c5a023bc4cb9918ef13819868/compat)，[5 项测试通过](https://github.com/FeoEarth/Codaplugin_Bilibili/actions/runs/49657881285)。Coda 播放引擎以游客身份播放《海阔天空》（`BV1WKg3z5Ehi`），起播和跳到第 152 秒后均进入播放状态，进度继续前进。《晴天》用 Coda 流式读取器从头和中点读取，后半段逐字节一致，AVFoundation 从第 152 秒解码成功。测试静音，未做真机听音和手势测试。 |
 | 游客播放 | Linux 从 `BV1q4FTeBEMj` 读出 100 个分 P，第二首为周杰伦《晴天》。三档 AAC、带请求头的非零 Range 和开放区间请求均通过。FFmpeg 解码 269.769 秒，从第 152 秒直跳后又解码 8 秒 |
 | 收藏夹 | 对公开收藏夹 `44233921` 发起无登录凭证的读取。简表无封面，分页接口返回了图片。Coda 尺寸参数下返回 HTTP 200，221 个收藏展开为 235 个分 P 曲目。未使用私人账号复测 |
 | 搜索 | 已取得游客标识后，音乐区搜索「夜曲」返回 20 条，共 2 次请求。全站返回 19 条，共 4 次请求。立即重复查询均未再访问网络。短链、建议、推荐封面、合集、相关音乐和评论读取通过 |

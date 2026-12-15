@@ -14,7 +14,16 @@ SDK v1 只把音频 URL 交给播放器。插件会用 4 KiB 的 Range 请求检
 | windows | FeoEarth/Coda_Windows | `b484893` |
 | apple | Wow-CaiCai/Coda 0.1.7 | `1e8deb6` |
 
-在本插件仓库运行以下命令。第二条会修改指定的本地宿主工作树，之后按该宿主的说明重新构建。
+在本插件仓库选择对应平台的命令。先检查版本，再用 `--apply` 修改本地宿主工作树。
+
+iOS 和 macOS 请使用主分支的 [apple.patch](apple.patch)。应用后需用 Xcode 重新构建 Coda。已安装插件 1.2.0 的用户无需更换插件。
+
+```sh
+node compat/apply.mjs apple /path/to/Coda
+node compat/apply.mjs apple /path/to/Coda --apply
+```
+
+Android 仅在现有宿主无法播放时按需应用。
 
 ```sh
 node compat/apply.mjs android /path/to/Coda_Android
