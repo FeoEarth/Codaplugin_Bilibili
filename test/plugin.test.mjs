@@ -96,6 +96,57 @@ test('WBI, coalescing, expiry, permission boundaries and rejection of mixed stre
   app.close()
 })
 
+test('iOS checks identical DASH media, falls back on denied open ranges and keeps web credentials private', async () => {
+  const webURL = 'https://a.bilivideo.com/audio.m4s?web'
+  const backup = 'https://b.bilivideo.com/audio.m4s?mobile'
+  // PlayViewUniteReply.vod_info: duration=100000, one 2000000-byte AAC representation.
+  const field = (tag, bytes) => [tag * 8 + 2, bytes.length, ...bytes]
+  const reply = path => {
+    const track = [8, 1, ...field(2, Buffer.from(backup.replace('//b.', '//a.'))),
+      ...field(3, Buffer.from(path)), 56, 128, 137, 122]
+    const body = field(1, [24, 160, 141, 6, ...field(6, track)])
+    return Buffer.from([0, 0, 0, 0, body.length, ...body])
+  }
+  for (const [payload, expected] of [[reply(backup), backup], [reply(backup.replace('audio', 'other')), webURL],
+    [reply(backup).subarray(0, 11), webURL]]) {
+    let requests = 0
+    const probes = []
+    const app = load(async (address, options) => {
+      const url = new URL(address)
+      if (url.pathname.endsWith('/nav')) return ok(nav)
+      if (url.pathname.endsWith('/playurl')) return ok({ timelength: 100000, dash: { audio: [{
+        id: 1, baseUrl: webURL, bandwidth: 160000, mimeType: 'audio/mp4', codecs: 'mp4a.40.2'
+      }] } })
+      assert.equal(options.cookies, false)
+      assert.ok(!options.headers.Cookie && !options.headers.Authorization && !options.headers.Referer)
+      if (url.hostname === 'grpc.biliapi.net') {
+        requests++
+        assert.equal(options.method, 'POST')
+        assert.equal(options.body.length, Buffer.from(options.body).readUInt32BE(1) + 5)
+        return new Response(payload, { headers: { 'Content-Type': 'application/grpc' } })
+      }
+      probes.push(url.pathname)
+      if (options.headers.Range === 'bytes=0-4095') {
+        const buf = Buffer.alloc(4096)
+        buf.write('ftyp.....moov....soun....mp4a', 4)
+        return new Response(buf, { status: 206, headers: { 'Content-Range': 'bytes 0-4095/2000000' } })
+      }
+      assert.equal(options.headers.Range, 'bytes=1998976-')
+      if (address !== expected) return new Response('', { status: 403 })
+      return new Response(Buffer.alloc(1024), { status: 206, headers: { 'Content-Range': 'bytes 1998976-1999999/2000000' } })
+    }, 'ios')
+    try {
+      await app.cap('auth').restoreSession(logged)
+      const resolve = tier => app.cap('playback.audio').getAudioSource({ ...song, data: { aid: 123 } }, tier)
+      const [a, b] = await Promise.all([resolve('higher'), resolve('exhigh')])
+      assert.equal(a.url, expected)
+      assert.equal(b.url, expected)
+      assert.ok(!a.boundedRanges && probes.every(p => p === '/audio.m4s'))
+      assert.equal(requests, 1)
+    } finally { app.close() }
+  }
+})
+
 test('authentication, CSRF, no replay of failed writes and cancellation on logout', async () => {
   let writes = 0, finish
   const app = load(async (url, opts) => {

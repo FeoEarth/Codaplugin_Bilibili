@@ -105,6 +105,30 @@ if (multi) {
     assert.ok(afterSeek > 2000 && afterSeek < duration)
     return JSON.stringify({ bytes: whole.length, duration, seekByte: later, afterSeek })
   })
+  await check('stock iOS DASH, no Referer, open-ended seek', async () => {
+    const host = load(network, 'ios')
+    try {
+      const s = await host.cap('playback.audio').getAudioSource(multi, 'exhigh')
+      assert.equal(new URL(s.url).searchParams.get('platform'), 'iphone')
+      assert.ok(s.size < 50 * 1024 * 1024 && !s.boundedRanges)
+      const headers = { 'User-Agent': 'Coda/1 CFNetwork Darwin', 'Accept-Encoding': 'identity', 'Icy-MetaData': '1' }
+      const start = await range(s, 0, 1, headers)
+      const get = async (offset, status) => {
+        const res = await network(s.url, { userAgent: headers['User-Agent'], redirect: 'error', timeout: 30000,
+          headers: offset == null ? headers : { ...headers, Range: 'bytes=' + offset + '-' } })
+        assert.equal(res.status, status)
+        if (offset != null) assert.equal(res.headers.get('content-range'), 'bytes ' + offset + '-' + (s.size - 1) + '/' + s.size)
+        return Buffer.from(await res.arrayBuffer())
+      }
+      const bytes = await get(null, 200)
+      assert.ok(bytes.length === s.size && start.equals(bytes.subarray(0, 2)))
+      const middle = Math.floor(s.size / 2)
+      assert.ok((await get(middle, 206)).equals(bytes.subarray(middle)))
+      const duration = await decode(bytes)
+      assert.ok(Math.abs(duration - s.durationMs) < 2000)
+      return { bytes: bytes.length, duration, seekByte: middle }
+    } finally { host.close() }
+  })
   await check('open-ended ranges and direct FFmpeg seek', async () => {
     const host = load(network, 'macos')
     try {
