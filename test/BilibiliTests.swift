@@ -83,6 +83,32 @@ private final class StreamReader: AudioStreamSourceDelegate {
         #expect(other.value(forHTTPHeaderField: "Referer") == nil)
         #expect(other.value(forHTTPHeaderField: "Range") == nil)
     }
+
+    @Test(.timeLimit(.minutes(2))) func playingAndSeeking() async throws {
+        try await withHost { app in
+            let result = try await app.call("search@1", "searchSongs", "BV1WKg3z5Ehi", 1, 0)
+            let song = try #require(result["items"]?.array?.first)
+            let stream = try await app.call("playback.audio@1", "getAudioSource", song, "hires")
+            let url = try #require(ScriptAudioSource.stream(stream))
+            let engine = AudioPlaybackEngine()
+            defer { engine.clear() }
+            engine.volume = 0
+            let started = await engine.load(url, autoplay: true, startTimeout: 30)
+            if let error = engine.error { throw error }
+            try #require(started)
+            for target in [0.0, 152.0] {
+                if target > 0 { engine.seek(to: target) }
+                for _ in 0..<150 {
+                    if let error = engine.error { throw error }
+                    if let seconds = engine.currentPlaybackTime, seconds >= target + 0.5 { break }
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                let position = try #require(engine.currentPlaybackTime)
+                try #require(engine.state == .playing)
+                try #require(((target + 0.5)...(target + 6)).contains(position))
+            }
+        }
+    }
     #endif
 
     @Test(.timeLimit(.minutes(2))) func recordingAndGuestAudio() async throws {
