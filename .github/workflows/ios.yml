@@ -1,0 +1,45 @@
+name: Coda iOS simulator
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-26
+    timeout-minutes: 28
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Wow-CaiCai/Coda
+          ref: 1e8deb626ff2b2d270bd967a2a9e1c8f674b8c4c
+          path: Coda
+          persist-credentials: false
+      - name: Exercise the shipped archive in CodaIOSCoreTests
+        run: |
+          set -euo pipefail
+          shasum -a 256 -c SHA256SUMS
+          cmp sdk/coda.d.ts Coda/PluginSDK/coda.d.ts
+          # Use the pinned project's existing test target in this disposable checkout.
+          suite=Coda/Tests/CodaIOSCoreTests/CarPlayTests.swift
+          cp test/BilibiliTests.swift "$suite"
+          for file in plugin.json index.js; do
+            printf '\nprivate let %sBase64 = "' "${file%.*}" >> "$suite"
+            unzip -p bilibili.codaplugin "$file" | base64 | tr -d '\n' >> "$suite"
+            printf '"\n' >> "$suite"
+          done
+          xcodebuild -version
+          destination=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key|contains(".iOS-")) | .value[] | select(.name|startswith("iPhone"))][0].udid')
+          test "$destination" != null
+          xcrun simctl boot "$destination"
+          # Keep system network diagnostics (which can contain signed URLs) out of the log.
+          xcodebuild test -project Coda/ios/CodaIOS.xcodeproj -scheme CodaIOSCoreTests \
+            -destination "platform=iOS Simulator,id=$destination" -parallel-testing-enabled NO \
+            -derivedDataPath "$RUNNER_TEMP/Derived" > "$RUNNER_TEMP/build.log" 2>&1 || failed=1
+          grep -E 'error:|failed|passed|Test Suite|iOS [0-9]|BilibiliTests|Testing started' "$RUNNER_TEMP/build.log" \
+            | grep -vE 'https?://|Base64 =|Cookie|SESSDATA' | cut -c 1-320 | tail -60 || true
+          test "${failed:-0}" = 0
+          grep -q 'BilibiliTests.*passed' "$RUNNER_TEMP/build.log"
