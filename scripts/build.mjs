@@ -17,8 +17,8 @@ const result = await build({
   banner: { js: '// SPDX-License-Identifier: AGPL-3.0-or-later\n// Source: ' + repository + '/tree/v' + version }
 })
 const files = { 'index.js': result.outputFiles[0].contents }
-for (const path of ['plugin.json', 'assets/icon.png', 'LICENSE', 'THIRD_PARTY.md']) files[path] = readFileSync(path)
-mkdirSync('dist/plugin/assets', { recursive: true })
+for (const path of ['plugin.json', 'LICENSE', 'THIRD_PARTY.md']) files[path] = readFileSync(path)
+mkdirSync('dist/plugin', { recursive: true })
 for (const [path, bytes] of Object.entries(files)) writeFileSync('dist/plugin/' + path, bytes)
 const file = id + '.codaplugin'
 const archive = zipSync(files, { level: 9, mtime: new Date(2020, 0, 1) })

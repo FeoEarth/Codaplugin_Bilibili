@@ -1,4 +1,4 @@
-<img src="assets/icon.png" width="72" alt="">
+<img src="assets/icon.png" width="48" alt="">
 
 # Bilibili for Coda
 
@@ -12,7 +12,7 @@
 https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/index.json
 ```
 
-也可以[下载 1.0.0 安装包](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.0.0/bilibili.codaplugin)手动导入。需要 Coda 插件宿主 0.1.7 或以上，并允许插件访问声明的 API 和媒体域名。
+也可以[下载 1.0.1 安装包](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.0.1/bilibili.codaplugin)手动导入。需要 Coda 插件宿主 0.1.7 或以上，并允许插件访问声明的 API 和媒体域名。
 
 **能搜到却播放报 403？** 部分 CDN 要求固定请求头。Android 建议使用支持有界 Range 的新版宿主。Apple 和 Windows 在这类网络下需要[宿主补丁](compat/README.md)。四端尚未完成真机验收，详见[实测记录](VERIFICATION.md)。
 

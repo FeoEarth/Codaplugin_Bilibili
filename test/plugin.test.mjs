@@ -17,11 +17,27 @@ test('the ZIP activates synchronously and declares the exact capability set', ()
   const app = load(() => assert.fail(), 'ios', { openWebSession() {} })
   assert.deepEqual(Object.keys(app.source.capabilities).sort(), [...manifest.sources[0].requires].sort())
   assert.equal(app.source.id, manifest.id)
-  assert.ok(files[manifest.sources[0].mark.image])
   assert.equal(JSON.parse(readFileSync('dist/index.json')).plugins[0].sha256,
     createHash('sha256').update(readFileSync('dist/bilibili.codaplugin')).digest('hex'))
   assert.equal(typeof app.cap('auth').webLogin, 'function')
   app.close()
+})
+
+test('the packaged mark is tintable and matches the release artwork', () => {
+  const mark = manifest.sources[0].mark
+  assert.equal(mark.image, undefined)
+  assert.equal(files['assets/icon.png'], undefined)
+  const svg = readFileSync('assets/icon.svg', 'utf8')
+  const path = svg.match(/<path fill="(#[A-F0-9]+)" d="([^"]+)"/)
+  assert.equal(mark.palette[0], path[1])
+  const glyph = path[2].split(/ (?=[MLCZ])/).map(segment => {
+    const op = segment[0]
+    const points = segment.length === 1 ? [] : segment.slice(1).split(' ')
+    assert.equal(points.length, { M: 2, L: 2, C: 6, Z: 0 }[op])
+    assert.ok(points.every(n => Number(n) >= 0 && Number(n) <= 24))
+    return [...points, op === 'Z' ? 'h' : op.toLowerCase()].join(' ')
+  })
+  assert.equal(mark.glyph, glyph.join(' '))
 })
 
 test('stable multi-P identity, version tags and credential-free short links', async () => {

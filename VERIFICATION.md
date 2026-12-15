@@ -1,10 +1,18 @@
-# Bilibili 1.0.0
+# Bilibili 1.0.1
 
-[手动下载](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.0.0/bilibili.codaplugin) · [订阅源](https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/index.json) · [宿主补丁](https://github.com/FeoEarth/Codaplugin_Bilibili/tree/v1.0.0/compat)
+[手动下载](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.0.1/bilibili.codaplugin) · [订阅源](https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/index.json) · [宿主补丁](https://github.com/FeoEarth/Codaplugin_Bilibili/tree/v1.0.1/compat)
 
-安装包 SHA-256 为 `b6473d9f489ac85e327d01ee4f69401b8029f8bf323c795517b3ccb450f82392`。插件未附作者签名。包、订阅索引和单插件更新描述可用 `sha256sum --check SHA256SUMS` 核对。
+安装包 SHA-256 为 `c6743fcbaad43e6171828e4d1db63f23c285ff41861652ff70f42329086dc7f7`。插件未附作者签名。包、订阅索引和单插件更新描述可用 `sha256sum --check SHA256SUMS` 核对。
 
-## 真实接口与音频
+## 图标更新
+
+去掉粉色方底，换成与 Coda 其他音源一致的单色小电视。插件只声明 24 × 24 矢量路径，颜色由宿主控制。发布页的透明 PNG 仅供预览。
+
+使用 Linux 上的 Compose Desktop 和 Skia 渲染安装包中的路径，检查了浅色、深色和 16 像素下的效果。Android 与 Windows 宿主的路径解析代码读出了相同的 45 条绘图指令。8 项离线测试和四端 JS 入口检查通过，未在四端真机界面逐一核对。
+
+本次更新没有改动播放或账号逻辑。与 1.0.0 相比，包内 JS 仅更新了源码链接中的版本号。
+
+## 1.0.0 真实接口与音频实测
 
 在 Linux 云环境运行打包后的 JS。网络使用真实 HTTPS 请求，原生解码使用 FFmpeg。以下结果只反映测试时的账号权限、网络和 CDN 调度。
 
