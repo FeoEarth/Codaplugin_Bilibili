@@ -1,12 +1,19 @@
 name: Coda iOS simulator
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner
+        type: choice
+        options: [macos-latest, macos-26, macos-15]
+        default: macos-latest
 
 permissions:
   contents: read
 
 jobs:
   simulator:
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 28
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -31,6 +38,9 @@ jobs:
             unzip -p bilibili.codaplugin "$file" | base64 | tr -d '\n' >> "$suite"
             printf '"\n' >> "$suite"
           done
+          if [[ -d /Applications/Xcode_26.3.app ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          fi
           xcodebuild -version
           destination=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key|contains(".iOS-")) | .value[] | select(.name|startswith("iPhone"))][0].udid')
           test "$destination" != null
