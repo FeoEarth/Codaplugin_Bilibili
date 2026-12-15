@@ -12,5 +12,5 @@
 - [AprDeci/bili-music](https://github.com/AprDeci/bili-music/tree/487df711430272649cd6126d6069a4f83334c623)，MIT。WBI、DASH、空间和收藏夹。
 - [NaivG/bilimusic](https://github.com/NaivG/bilimusic/tree/4ba71bda3f131ebb75b7afc9483ded8b6ad89f54)，AGPL-3.0。音乐分区、榜单、收藏和登录。
 - [HanversionOvO/BiliMusic](https://github.com/HanversionOvO/BiliMusic/tree/071a485cc50ae9012ae5cfad246270fa55396dae)，该版本未找到明确许可。仅核对 Web 扫码与请求头。
-- [nilaoda/BBDown 1.6.3](https://github.com/nilaoda/BBDown/tree/45622f79cd766e0fc6f5cbd49fcf4960340f35c3)，MIT。当前主分支已归档，核对标签中的 Web 取流参数。
+- [nilaoda/BBDown 1.6.3](https://github.com/nilaoda/BBDown/tree/45622f79cd766e0fc6f5cbd49fcf4960340f35c3)，MIT。当前主分支已归档，核对标签中的 Web 取流参数和移动端 DASH 消息字段。PlayViewUnite 使用本项目编写的 TypeScript 编解码器。
 - [coda-plugins](https://github.com/GJY1026/coda-plugins/tree/8e36b101598de5239e98bd51ac2504b84bbb78e5) 的网易云、QQ、酷狗、汽水和波点插件用于对照格式及音质返回值。仓库根目录无统一许可，未分发其中的代码。

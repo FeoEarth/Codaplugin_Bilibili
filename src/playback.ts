@@ -1,9 +1,12 @@
 import type { AudioSource, Capabilities, ForeignSong, Quality, Song } from '../sdk/coda'
 import { Client, code, list, type Row, UA, web } from './client'
 import { identity } from './tracks'
+import { iphoneAudio } from './ios'
 
 type Input = Song | ForeignSong
 type Stream = {
+  id: number
+  expectedSize?: number
   urls: string[]
   codec: 'AAC' | 'FLAC'
   bitrate: number
@@ -48,7 +51,7 @@ function streams(api: Client, result: Row, song: Input) {
     const urls = [...new Set([a.baseUrl || a.base_url, ...(Array.isArray(backups) ? backups : [])].filter(valid))].slice(0, 4)
     if (!urls.length) continue
     const key = codec + ':' + (a.id || bitrate)
-    unique.set(key, { codec, urls, bitrate, quality, actual: quality, durationMs })
+    unique.set(key, { id: Number(a.id), codec, urls, bitrate, quality, actual: quality, durationMs })
   }
   // Expose distinct DASH encodings even if two fall in the same Coda
   // bitrate band. The selector is a slot, actual is the measured tier.
@@ -101,7 +104,7 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
       if (res.status !== 206) return
       const range = /^bytes 0-4095\/(\d+)$/i.exec(res.headers.get('content-range') || '')
       const size = Number(range?.[1])
-      if (!Number.isSafeInteger(size) || size < 4096) return
+      if (!Number.isSafeInteger(size) || size < 4096 || (stream.expectedSize && size !== stream.expectedSize)) return
       const bytes = await res.bytes()
       if (bytes.length !== 4096 || !audioInit(bytes, stream.codec)) return
       // Some CDNs serve bounded ranges but reject bytes=N- (even with a
@@ -118,30 +121,45 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
     }
   }
 
-  async function choose(stream: Stream, stopAt: number, previous?: string) {
+  async function choose(stream: Stream, stopAt: number, withHeaders: boolean, previous?: string) {
     const host = (s: string) => s.split('/')[2]
     const rank = (s: string) => (preferred.get(host(s)) || 0) - (previous && host(previous) === host(s) ? 10 : 0)
     const urls = stream.urls.filter(u => deadline(u) > Date.now() + safety).sort((a, b) => rank(b) - rank(a))
-    // SDK v1 has no playback headers. Prefer a verified native URL. Some
-    // networks only supply web CDNs, for which the host patches are needed.
-    for (const withHeaders of [false, true]) {
-      for (const url of urls) {
-        if (Date.now() > stopAt) return
-        const size = await probe(url, stream, withHeaders)
-        api.check()
-        if (!withHeaders) preferred.set(host(url), size ? 1 : -1)
-        if (!size) continue
-        const { durationMs, codec } = stream
-        const bitrate = Math.round(size * 8000 / durationMs)
-        const quality = codec === 'AAC' ? tier(bitrate) : 'lossless'
-        const source: AudioSource & { boundedRanges?: boolean } = {
-          url, durationMs, quality, bitrate, size, format: codec === 'AAC' ? 'm4a' : 'flac', title: title(codec, bitrate)
-        }
-        // Opt in only on the Android host that understands boundedRanges.
-        if (android) source.boundedRanges = true
-        return source
+    for (const url of urls) {
+      if (Date.now() > stopAt) return
+      const size = await probe(url, stream, withHeaders)
+      api.check()
+      if (!withHeaders) preferred.set(host(url), size ? 1 : -1)
+      if (!size) continue
+      const { durationMs, codec } = stream
+      const bitrate = Math.round(size * 8000 / durationMs)
+      const quality = codec === 'AAC' ? tier(bitrate) : 'lossless'
+      const source: AudioSource & { boundedRanges?: boolean } = {
+        url, durationMs, quality, bitrate, size, format: codec === 'AAC' ? 'm4a' : 'flac', title: title(codec, bitrate)
       }
+      // Opt in only on the Android host that understands boundedRanges.
+      if (android) source.boundedRanges = true
+      return source
     }
+  }
+
+  async function nativeIOS(stream: Stream, rows: Stream[], bvid: string, cid: string, aid: unknown, stopAt: number) {
+    // A guest mobile reply cannot grant account-only FLAC. Try the authorized
+    // original first, then the highest playable AAC at its actual quality.
+    if (stream.codec === 'FLAC') {
+      const original = await choose(stream, stopAt, false)
+      if (original) return original
+    }
+    const aac = stream.codec === 'AAC' ? stream : rows.filter(s => s.codec === 'AAC').pop()
+    if (!aac?.id || Date.now() >= stopAt) return
+    const mobile = await iphoneAudio(api, bvid, cid, aid, aac.durationMs)
+    const track = mobile.find(t => t.id === aac.id)
+    if (!track) return
+    // WBI is authoritative for access and quality. Match the exact media path
+    // too, so a stale aid or a different language track cannot win.
+    const path = (u: string) => u.slice(u.indexOf('/', 8)).split('?')[0]
+    const urls = track.urls.filter(valid).filter(u => aac.urls.some(w => path(w) === path(u)))
+    return choose({ ...aac, urls, expectedSize: track.size }, stopAt, false)
   }
 
   return {
@@ -165,7 +183,12 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
         for (let n = 0; n < 2 && Date.now() < stopAt; n++) {
           const rows = await getStreams(song, retry || n > 0)
           const stream = rows.filter(s => index < 0 || tiers.indexOf(s.quality) <= index).pop() || rows[0]
-          const answer = await choose(stream, stopAt, retry ? last.get(key) : undefined)
+          const previous = retry ? last.get(key) : undefined
+          const ios = platform === 'ios'
+          let answer = ios ? await nativeIOS(stream, rows, bvid, cid, song.data?.aid, stopAt) : undefined
+          if (!answer && !(ios && stream.codec === 'FLAC')) answer = await choose(stream, stopAt, false, previous)
+          // Keep the existing fallback for hosts that can supply Web headers.
+          answer ??= await choose(stream, stopAt, true, previous)
           if (!answer) continue
           if (last.size >= 24) last.delete(last.keys().next().value!)
           last.set(key, answer.url)

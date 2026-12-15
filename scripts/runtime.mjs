@@ -11,6 +11,8 @@ export function load(network, platform = 'android', ui = {}) {
   let source
   const close = context.module.exports.activate({
     device: { platform }, net: { fetch: network }, ui,
+    codec: { base64: { encode: bytes => Buffer.from(bytes).toString('base64') },
+      utf8: { decode: bytes => Buffer.from(bytes).toString('utf8') } },
     crypto: { md5: bytes => createHash('md5').update(bytes).digest('hex'),
       sha256: bytes => createHash('sha256').update(bytes).digest('hex') },
     sources: { register(s) { source = s }, error(code, message, details) { return Object.assign(new Error(message), { code, details }) } }
@@ -22,7 +24,7 @@ export async function network(url, options) {
   if (!manifest.hosts.some(h => host === h || h.startsWith('*.') && host.endsWith(h.slice(1)))) throw Error('host')
   const response = await fetch(url, {
     method: options.method, headers: { 'User-Agent': options.userAgent, ...options.headers },
-    body: options.form && new URLSearchParams(options.form), redirect: options.redirect,
+    body: options.form ? new URLSearchParams(options.form) : options.body, redirect: options.redirect,
     signal: AbortSignal.timeout(options.timeout)
   })
   return response
