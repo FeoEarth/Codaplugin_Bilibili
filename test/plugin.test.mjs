@@ -121,15 +121,131 @@ test('authentication, CSRF, no replay of failed writes and cancellation on logou
   app.close()
 })
 
-test('verification prompts are not treated as empty results or retried', async () => {
-  let searches = 0
+test('search challenge stops requests and offers one user-initiated official session', async () => {
+  let calls = 0, opened = 0
+  const notices = []
+  const app = load(async (url, o) => {
+    if (url.includes('/spi')) return ok({ b_3: 'device' })
+    calls++
+    assert.equal(new URL(url).searchParams.get('keyword'), '夜 曲')
+    assert.equal(new URL(url).searchParams.has('tids'), false)
+    if (calls === 1) return ok({ v_voucher: 'challenge' })
+    assert.equal(o.headers.Cookie, 'buvid3=device; x-bili-gaia-vtoken=approved')
+    return ok({ result: [{ ...video, duration: 100, videos: 1 }] })
+  }, 'ios', { toast(s) { notices.push(s) }, async openWebSession(options) {
+    opened++
+    assert.equal(options.url, 'https://search.bilibili.com/all?keyword=' + encodeURIComponent('夜 曲'))
+    assert.equal(options.cookies[0].name, 'buvid3')
+    if (opened === 1) throw Object.assign(Error(), { code: 'cancelled' })
+    return { url: options.url, cookies: [
+      { name: 'SESSDATA', value: 'unknown', domain: '.bilibili.com' },
+      { name: options.finish.cookie, value: 'bad', domain: 'other.invalid' },
+      { name: options.finish.cookie, value: 'approved', domain: '.bilibili.com' }
+    ] }
+  } })
+  const search = app.cap('search')
+  for (const term of [' 全站:夜   曲 ', 'b']) await assert.rejects(search.searchSongs(term, 1, 0), { code: 'verification-required' })
+  assert.equal(notices.length, 1)
+  assert.match(notices[0], /人机验证.*B站验证/)
+  const [command] = await search.suggestions('b', 5)
+  assert.equal(command, 'B站验证')
+  assert.equal(opened, 0)
+  await assert.rejects(search.searchSongs(command, 1, 0), { code: 'cancelled' })
+  assert.equal(calls, 1)
+  const result = await search.searchSongs(command, 1, 0)
+  assert.equal(result.items[0].id, song.id)
+  assert.equal(calls, 2)
+  app.close()
+})
+
+test('rate limits are distinct from verification and honor Retry-After', async () => {
+  let requests = 0
   const app = load(async url => {
     if (url.includes('/spi')) return ok({ b_3: 'device' })
-    searches++
-    return ok({ v_voucher: 'challenge' })
+    requests++
+    return new Response('', { status: 429, headers: { 'Retry-After': '90' } })
   })
-  for (const term of ['a', 'b']) await assert.rejects(app.cap('search').searchSongs(term, 1, 0), { code: 'rate-limited' })
+  for (const term of ['a', 'b']) await assert.rejects(app.cap('search').searchSongs(term, 1, 0),
+    { code: 'rate-limited', message: /频繁.*秒/ })
+  assert.equal(requests, 1)
+  app.close()
+})
+
+test('search tabs share AV cards, preserve order and clean recording credits', async () => {
+  const titles = ['【4K修复】周杰伦 - 夜曲 MV 2160P修复版 新专辑《最伟大的作品》即将发行',
+    '《夜曲》周杰伦丨百万级录音棚试听丨【Hi-Res无损】', '【4K Hi-Res】夜曲-周杰伦',
+    '【现场】周杰伦《夜曲》', '大力【翻唱】《夜曲》', '【洛天依原创】《兔子先生》【2026官方重置版】',
+    '【纯享】《夜曲》+《晴天》串烧', '周杰伦《夜曲》加速版', '周杰伦《夜曲》Remix']
+  const rows = titles.map((title, i) => ({ title, aid: i + 20, bvid: 'BV' + String(i).padStart(10, '0') }))
+  let searches = 0, batches = 0
+  const app = load(async url => {
+    if (url.includes('/spi')) return ok({ b_3: 'device' })
+    if (url.includes('search/type')) {
+      searches++
+      return ok({ result: rows, numResults: 50 })
+    }
+    assert.ok(url.includes('article/cards'))
+    batches++
+    return ok(Object.fromEntries(rows.map((r, i) => ['av' + r.aid, { ...r, cid: 55 + i, videos: 1,
+      duration: 230, owner: video.owner, desc: i === 4 ? '原唱：周杰伦\n翻唱：大力滴滴滴' : '' }]).reverse()))
+  })
+  const api = app.cap('search')
+  const [page, , , suggestions] = await Promise.all([api.searchSongs('夜曲', 20, 0), api.searchAlbums('音乐: 夜曲', 3, 0),
+    api.searchPlaylists(' 夜曲 ', 5, 0), api.suggestions(bvid, 3)])
+  assert.equal(suggestions.length, 0)
   assert.equal(searches, 1)
+  assert.equal(batches, 1)
+  const items = page.items
+  assert.equal(items.length, rows.length)
+  for (const s of items.slice(0, 3)) {
+    assert.equal(s.title, '夜曲')
+    assert.equal(s.artists[0].name, '周杰伦')
+    assert.equal(s.data.uploader, '投稿人')
+  }
+  assert.equal(items[0].data.videoTitle, titles[0])
+  assert.equal(items[3].title, '夜曲（现场）')
+  assert.equal(items[4].title, '夜曲（翻唱）')
+  assert.equal(items[4].artists[0].name, '大力滴滴滴')
+  assert.equal(items[5].artists[0].name, '洛天依')
+  assert.ok(items[6].data.anthology && !items[6].data.singer)
+  assert.equal(items[7].title, '夜曲（加速版）')
+  assert.equal(items[8].title, '夜曲（Remix）')
+  app.close()
+})
+
+test('favorite covers join by owner and id and reuse a first page for missing thumbnails', async () => {
+  const cdn = 'https://i0.hdslb.com/bfs/'
+  let pages = 0
+  const app = load(async url => {
+    if (url.includes('/created/list-all')) return ok({ list: [1, 2, 3, 4].map(id => ({
+      id, mid: 24, attr: id === 1 ? 0 : 2, title: String(id), media_count: id === 3 ? 0 : 2,
+      cover: id === 4 ? cdn + 'custom' : ''
+    })) })
+    if (url.includes('/collected/list')) return ok({ list: [] })
+    if (url.includes('/created/list')) return ok({ list: [
+      { id: 2, mid: 30, cover: cdn + 'wrong' }, { id: 1, mid: 24, cover: cdn + 'default' }
+    ] })
+    assert.equal(new URL(url).searchParams.get('media_id'), '2')
+    pages++
+    return ok({ info: { id: 2, mid: 24 }, medias: [
+      { type: 2, attr: 1, cover: cdn + 'expired' }, { type: 2, cover: cdn + 'frame' }
+    ] })
+  })
+  await app.cap('auth').restoreSession(logged)
+  const folders = await app.cap('library').getUserPlaylists()
+  assert.deepEqual(Array.from(folders, p => p.coverUrl), [cdn + 'default', cdn + 'frame', undefined, cdn + 'custom'])
+  assert.equal(folders[0].isLiked, true)
+  assert.equal(await app.cap('catalog').getPlaylistCover({ id: 'fav:2' }), cdn + 'frame')
+  assert.equal(pages, 1)
+  app.close()
+})
+
+test('LRC offsets and repeated lines keep only supplied times', async () => {
+  const app = load(async url => url.includes('/spi') ? ok({}) : ok({ ...video,
+    desc: '歌词\n[offset:100]\n[00:01.1][00:04.900]第一句\n[00:02.34]第二句\n[00:03.5]第三句' }))
+  const result = await app.cap('lyrics').getLyrics(song)
+  assert.equal(result.lrc, '[00:01.000]第一句\n[00:02.240]第二句\n[00:03.400]第三句\n[00:04.800]第一句')
+  assert.equal(result.main, undefined)
   app.close()
 })
 
@@ -227,7 +343,7 @@ test('SMS binds one verification to the recipient, accepts a corrected code and 
   }, 'ios', {
     async openPage() {
       return { async show() {}, async close() {}, async evaluate(_, args) {
-        assert.deepEqual(Object.keys(args).sort(), ['challenge', 'gt', 'v4'])
+        assert.deepEqual(Object.keys(args).sort(), ['challenge', 'gt', 'search', 'v4'])
         return proof
       } }
     }

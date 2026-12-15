@@ -2,7 +2,7 @@
   "coda": 1,
   "id": "bilibili",
   "name": "Bilibili",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "FeoEarth",
   "description": {
     "zh-Hans": "听哔哩哔哩音乐区、热歌、合集与多 P 视频，支持短信登录、扫码登录和收藏夹同步。",
@@ -14,7 +14,7 @@
   "permissions": ["net", "ui.web"],
   "android": { "interactiveLogin": true },
   "hosts": [
-    "bilibili.com", "api.bilibili.com", "passport.bilibili.com", "www.bilibili.com", "s.search.bilibili.com",
+    "bilibili.com", "api.bilibili.com", "passport.bilibili.com", "www.bilibili.com", "s.search.bilibili.com", "search.bilibili.com",
     "b23.tv", "bili2233.cn", "*.hdslb.com", "*.biliimg.com",
     "static.geetest.com", "api.geetest.com", "gcaptcha4.geetest.com", "static.geevisit.com", "gcaptcha4.geevisit.com",
     "*.bilivideo.com", "*.bilivideo.cn", "*.bilivideo.net", "*.akamaized.net"

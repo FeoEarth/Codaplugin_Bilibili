@@ -6,7 +6,7 @@ on:
         description: macOS runner
         type: choice
         options: [macos-latest, macos-26, macos-15]
-        default: macos-latest
+        default: macos-15
 
 permissions:
   contents: read
@@ -42,14 +42,35 @@ jobs:
             export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
           fi
           xcodebuild -version
-          destination=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key|contains(".iOS-")) | .value[] | select(.name|startswith("iPhone"))][0].udid')
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          xcrun simctl list runtimes
+          destination=$(xcrun simctl list devices available -j | jq -r --arg sdk "$sdk" '
+            [.devices | to_entries[] | select(.key|contains(".iOS-")) |
+             {version:(.key|split(".iOS-")[1]|split("-")|map(tonumber)),devices:.value}]
+            | sort_by([.version == ($sdk|split(".")|map(tonumber)), .version]) | reverse
+            | [.[].devices[] | select(.name|startswith("iPhone"))][0].udid')
           test "$destination" != null
           xcrun simctl boot "$destination"
+          xcrun simctl list devices | grep -E 'Booted|^-- iOS'
+          derived="$RUNNER_TEMP/Derived"
+          args=(-workspace Coda/ios/CodaIOS.xcworkspace -scheme CodaIOSCoreTests
+            -destination "platform=iOS Simulator,id=$destination" -parallel-testing-enabled NO
+            -derivedDataPath "$derived" ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES=YES)
+          xcodebuild build-for-testing "${args[@]}" > "$RUNNER_TEMP/build.log" 2>&1 || {
+            grep -E 'error:|failed' "$RUNNER_TEMP/build.log" | cut -c 1-350 | tail -30
+            exit 1
+          }
+          # Logic tests run in xctest without an app bundle. Put Xcode's own
+          # simulator WebKit overlay on its library path for older runtimes.
+          tools="$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib"
+          overlay=$(find "$tools" -path '*/iphonesimulator/libswiftWebKit.dylib' -print | head -1)
+          if [[ -n "$overlay" ]]; then
+            echo "Using $overlay"
+            cp "$overlay" "$derived/Build/Products/Debug-iphonesimulator/"
+          fi
           # Keep system network diagnostics (which can contain signed URLs) out of the log.
-          xcodebuild test -project Coda/ios/CodaIOS.xcodeproj -scheme CodaIOSCoreTests \
-            -destination "platform=iOS Simulator,id=$destination" -parallel-testing-enabled NO \
-            -derivedDataPath "$RUNNER_TEMP/Derived" > "$RUNNER_TEMP/build.log" 2>&1 || failed=1
-          grep -E 'error:|failed|passed|Test Suite|iOS [0-9]|BilibiliTests|Testing started' "$RUNNER_TEMP/build.log" \
-            | grep -vE 'https?://|Base64 =|Cookie|SESSDATA' | cut -c 1-320 | tail -60 || true
+          xcodebuild test-without-building "${args[@]}" > "$RUNNER_TEMP/test.log" 2>&1 || failed=1
+          grep -E 'error:|failed|passed|started|Test Suite|BilibiliTests|Reason:|Library not loaded' "$RUNNER_TEMP/test.log" \
+            | grep -vE 'https?://|Base64 =|Cookie|SESSDATA' | cut -c 1-700 | tail -60 || true
           test "${failed:-0}" = 0
-          grep -q 'BilibiliTests.*passed' "$RUNNER_TEMP/build.log"
+          grep -q 'BilibiliTests.*passed' "$RUNNER_TEMP/test.log"

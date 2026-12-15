@@ -21,7 +21,10 @@ return new Promise(resolve => {
   meta.content = 'width=device-width,initial-scale=1'
   document.head.append(meta)
   document.documentElement.lang = 'zh-CN'
-  document.body.innerHTML = '<main><h1>短信登录</h1><p>完成安全验证后，哔哩哔哩会向你填写的手机号发送验证码。</p>' +
+  document.body.innerHTML = search
+    ? '<main><h1>搜索验证</h1><p>哔哩哔哩要求先完成人机验证。验证通过后可以继续搜索。</p>' +
+      '<button disabled>正在加载安全验证…</button></main>'
+    : '<main><h1>短信登录</h1><p>完成安全验证后，哔哩哔哩会向你填写的手机号发送验证码。</p>' +
     '<button disabled>正在加载安全验证…</button><small>未注册的手机号登录成功后，哔哩哔哩会自动创建账号。</small></main>'
   const style = document.createElement('style')
   style.textContent = ':root{color-scheme:light dark;font:16px/1.55 system-ui,sans-serif}' +
@@ -50,7 +53,7 @@ return new Promise(resolve => {
             : { challenge: answer.geetest_challenge, validate: answer.geetest_validate, seccode: answer.geetest_seccode })
         })
         instance.onReady(() => {
-          button.textContent = '验证并发送短信'
+          button.textContent = search ? '开始验证' : '验证并发送短信'
           button.disabled = false
           button.onclick = () => {
             button.disabled = true
@@ -64,13 +67,8 @@ return new Promise(resolve => {
 })
 `
 
-export async function verify(client: Client, data: Row, track: (page: WebPage) => void) {
+export async function verify(client: Client, challengeData: Row | (() => Promise<Row>), track: (page: WebPage) => void) {
   client.check()
-  const v4 = data.type === 'geetest4'
-  const { gt, challenge } = data.geetest || {}
-  if ((!v4 && data.type !== 'geetest') || typeof gt !== 'string' || !gt || typeof data.token !== 'string' ||
-    !data.token || (!v4 && (typeof challenge !== 'string' || !challenge)))
-    client.fail('verification-required', '当前安全验证方式需要使用网页登录')
   // Use a script-free document on the official origin, with a fresh cookie jar.
   const page = await client.coda.ui.openPage({
     url: 'https://passport.bilibili.com/robots.txt',
@@ -81,10 +79,20 @@ export async function verify(client: Client, data: Row, track: (page: WebPage) =
     track(page)
     await page.show({ title: '哔哩哔哩安全验证' })
     client.check()
-    const proof = await page.evaluate(widget, { gt, challenge: challenge || '', v4 })
+    // Some hosts restrict show() to sign-in. Do not consume a search
+    // challenge until the host has actually presented the verification UI.
+    const search = typeof challengeData === 'function'
+    const data = search ? await challengeData() : challengeData
+    client.check()
+    const v4 = data.type === 'geetest4'
+    const { gt, challenge } = data.geetest || {}
+    if ((!v4 && data.type !== 'geetest') || typeof gt !== 'string' || !gt || typeof data.token !== 'string' ||
+      !data.token || (!v4 && (typeof challenge !== 'string' || !challenge)))
+      client.fail('verification-required', '当前安全验证方式需要使用网页登录')
+    const proof = await page.evaluate(widget, { gt, challenge: challenge || '', v4, search })
     client.check()
     if (proof?.error === 'cancelled') client.fail('cancelled', '已取消安全验证')
-    if (proof?.error === 'timeout') client.fail('timeout', '验证超时，请重新获取验证码')
+    if (proof?.error === 'timeout') client.fail('timeout', '验证超时，请重试')
     const fields = v4 ? ['lot_number', 'captcha_output', 'pass_token', 'gen_time'] : ['challenge', 'validate', 'seccode']
     const form: Record<string, string> = { token: data.token }
     for (const field of fields) {
@@ -97,7 +105,7 @@ export async function verify(client: Client, data: Row, track: (page: WebPage) =
   } catch (e) {
     client.check()
     if (code(e) === 'page-lost' || code(e) === 'page-script')
-      client.fail('verification-required', '验证页面已失效，请重新获取验证码')
+      client.fail('verification-required', '验证页面已失效，请重试')
     throw e
   } finally { await page.close().catch(() => {}) }
 }

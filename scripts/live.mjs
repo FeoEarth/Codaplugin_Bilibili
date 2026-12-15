@@ -13,7 +13,10 @@ if (process.env.HTTPS_PROXY) {
   }
 }
 const base = process.env.BILI_TEST_BV || 'BV1q4FTeBEMj'
+const calls = new Map()
 const app = load(async (url, init) => {
+  const path = new URL(url).pathname
+  calls.set(path, (calls.get(path) || 0) + 1)
   if (init.method === 'POST' || init.headers?.Cookie?.includes('SESSDATA')) throw Error('Guest checks only')
   return network(url, init)
 })
@@ -62,6 +65,10 @@ await check('BV, AV, multi-P', async () => {
   const result = await cap('search').searchSongs(base, 200, 0)
   assert.ok(result.items.length >= 2)
   multi = result.items[1]
+  if (base === 'BV1q4FTeBEMj') {
+    assert.equal(multi.title, '晴天')
+    assert.equal(multi.artists[0].name, '周杰伦')
+  }
   const viaAv = (await cap('search').searchSongs('av' + multi.data.aid + '?p=2', 1, 0)).items[0]
   assert.equal(viaAv.id, multi.id)
   assert.notEqual(multi.id, result.items[0].id)
@@ -119,9 +126,15 @@ if (multi) {
 }
 if (!process.argv.includes('--audio-only')) {
   for (const keyword of ['夜曲', '全站:夜曲']) await check(keyword, async () => {
-    const r = await cap('search').searchSongs(keyword, 3, 0)
+    calls.clear()
+    const r = await cap('search').searchSongs(keyword, 20, 0)
+    const count = () => Array.from(calls.values()).reduce((sum, n) => sum + n, 0)
+    const first = count()
+    const repeat = await cap('search').searchSongs('  ' + keyword + ' ', 3, 0)
+    assert.equal(first, count())
+    assert.equal(repeat.items[0].id, r.items[0].id)
     assert.ok(r.items.length && r.items.every(s => /^BV\w{10}:\d+$/.test(s.id)))
-    return r.items.length
+    return { songs: r.items.length, requests: first, detailed: calls.get('/x/web-interface/view') || 0 }
   })
   await check('short link', async () => {
     const page = await cap('search').searchSongs('https://b23.tv/BV1dkUMzxEgW', 1, 0)
@@ -157,7 +170,16 @@ if (!process.argv.includes('--audio-only')) {
   })
   await check('public favorites', async () => {
     const list = await cap('search').searchPlaylists('fid:44233921', 1, 0)
+    const cover = await cap('catalog').getPlaylistCover({ id: 'fav:44233921', title: '' })
+    assert.ok(cover && cover === list.items[0].coverUrl)
+    const url = new URL(cover)
+    url.searchParams.set('param', '384y384')
+    const res = await network(url.href, { userAgent: 'Coda', redirect: 'error', timeout: 15000 })
+    assert.equal(res.status, 200)
+    assert.match(res.headers.get('content-type'), /^image\//i)
+    assert.ok((await res.arrayBuffer()).byteLength > 512)
     const detail = await cap('catalog').getPlaylistDetail(list.items[0])
+    assert.equal(detail.playlist.coverUrl, cover)
     assert.ok(detail.songs.length && !detail.isOwned)
     return detail.songs.length
   })

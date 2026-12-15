@@ -1,5 +1,7 @@
 import type { Album, Artist, Capabilities, Page, Playlist, Song } from '../sdk/coda'
 import { Client, code, list, numberId, SUGGEST, type Row } from './client'
+import { verifyCommand } from './verification'
+import { favoriteCover, favoritePage } from './favorites'
 import { bv, identity, image, importVideo, mapLimited, parts, songs, text, view } from './tracks'
 
 export function slice<T>(rows: T[], offset: number, limit: number): Page<T> {
@@ -23,8 +25,9 @@ function collection(meta: Row, kind: 'season' | 'series', mid: string): Album {
 function collections(row: Row): Album[] {
   const mid = numberId(row.owner?.mid)
   const items: Album[] = []
-  if (row.pages?.length > 1) items.push({
-    id: 'parts:' + row.bvid, title: text(row.title), trackCount: row.pages.length, coverUrl: image(row.pic), releaseType: '多 P'
+  const count = row.pages?.length || Number(row.videos)
+  if (count > 1 && bv(row.bvid)) items.push({
+    id: 'parts:' + row.bvid, title: text(row.title), trackCount: count, coverUrl: image(row.pic), releaseType: '多 P'
   })
   if (numberId(row.ugc_season?.id)) {
     const album = collection(row.ugc_season, 'season', mid)
@@ -79,88 +82,118 @@ function trackEpisode(e: Row, owner: Row, album: Album) {
   return { ...song, album: { id: album.id, name: album.title } }
 }
 
+const direct = /(?:^|\s)(?:BV[\da-z]{10}\b|av[1-9]\d*\b|fid[:：]|(?:https?:\/\/)?(?:b23\.tv|bili2233\.cn|(?:www\.|m\.)?bilibili\.com)\/)/i
+const favorite = /(?:favlist\?[^#\s]*fid=|^fid[:：])([1-9]\d*)/i
+const normalize = (s: string) => s.trim().replace(/\s+/g, ' ')
+
+// A search hit normally has an AV and a BV, but no CID. The same 20 cards
+// serve all result tabs. Never bind another video's first part to this BV.
+async function videoCards(api: Client, hits: Row[], keyword: string) {
+  const keys = hits.filter(r => bv(r.bvid) && numberId(r.aid) && !numberId(r.cid)).map(r => 'av' + r.aid)
+  if (!keys.length) return hits
+  const cards = await api.get('article/cards', { ids: [...new Set(keys)].join(',') }, { ttl: 300000, search: keyword })
+  return hits.map(row => {
+    const card = cards['av' + row.aid]
+    if (!card || card.bvid !== row.bvid || numberId(card.aid) !== numberId(row.aid) || !numberId(card.cid))
+      return row
+    return { ...row, ...card }
+  })
+}
+
 export function search(api: Client): NonNullable<Capabilities['search@1']> {
   let suggestion = 0
   async function find(input: string, limit: number, offset: number, user = false) {
     const all = /^(?:全站|all)[:：]/i.test(input)
-    const keyword = input.replace(/^(?:音乐|全站|music|all)[:：]\s*/i, '').trim()
+    const keyword = input.replace(/^(?:音乐|全站|music|all)[:：]\s*/i, '')
     const size = 20, page = Math.floor(offset / size) + 1
+    if (!keyword || limit <= 0) return { rows: [], total: 0, hasMore: false, keyword }
     const data = await api.get('web-interface/search/type', {
       keyword, page, page_size: size, search_type: user ? 'bili_user' : 'video',
       ...(!user && !all ? { tids: 3 } : {})
-    })
+    }, { ttl: 300000, search: input })
     const start = offset % size
-    const rows = list(data.result).slice(start, start + limit)
+    const hits = list(data.result).slice(0, size)
+    const full = user ? hits : await videoCards(api, hits, input)
+    const rows = full.slice(start, start + limit)
     const total = Number(data.numResults) || 0
-    return { rows, total, hasMore: rows.length > 0 && offset + rows.length < total }
+    return { rows, total, hasMore: rows.length > 0 && offset + rows.length < total, keyword: input }
   }
-  async function albums(keyword: string, limit: number, offset: number) {
+  async function albums(input: string, limit: number, offset: number) {
+    suggestion++
+    const keyword = normalize(input)
+    if (!keyword || keyword === verifyCommand || favorite.test(keyword) || !limit) return slice([], 0, 0)
     const imported = await importVideo(api, keyword)
     if (imported) return slice(collections(imported.row), offset, limit)
-    const { rows, hasMore } = await find(keyword, limit, offset)
+    const { rows, hasMore, keyword: term } = await find(keyword, limit, offset)
+    const seen = new Set<string>()
     const groups = await mapLimited(rows, async row => {
-      try { return collections(await view(api, row.bvid)) }
-      catch (e) { if (code(e) === 'not-found') return []; throw e }
-    })
+      const season = numberId(row.season_id)
+      if (!season || seen.has(season)) return collections(row)
+      seen.add(season)
+      try { return collections(await view(api, row.bvid, term)) }
+      catch (e) { if (code(e) === 'not-found') return collections(row); throw e }
+    }, 2)
     return { items: [...new Map(groups.flat().map(a => [a.id, a])).values()].slice(0, limit), hasMore }
   }
   return {
     async searchSongs(input, limit, offset) {
-      const keyword = input.trim()
-      if (!keyword || !limit) return { items: [], hasMore: false }
-      const imported = await importVideo(api, keyword)
-      if (imported) return slice(imported.items, offset, limit)
-      const { rows, ...page } = await find(keyword, limit, offset)
-      return { ...page, items: await songs(api, rows) }
+      suggestion++
+      let keyword = normalize(input)
+      if (!keyword || !limit || favorite.test(keyword)) return slice([], 0, 0)
+      if (keyword === verifyCommand) {
+        if (offset) return slice([], 0, 0)
+        keyword = await api.verification.open()
+      } else {
+        const imported = await importVideo(api, keyword)
+        if (imported) return slice(imported.items, offset, limit)
+      }
+      const { rows, keyword: term, ...page } = await find(keyword, limit, offset)
+      return { ...page, items: await songs(api, rows, false, term) }
     },
-    async searchArtists(keyword, limit, offset) {
-      const { rows, ...page } = await find(keyword, limit, offset, true)
-      return { ...page, items: rows.map(artist).filter(a => a.id && a.name) }
+    async searchArtists(input, limit, offset) {
+      suggestion++
+      const term = normalize(input)
+      if (term === verifyCommand || direct.test(term) || favorite.test(term)) return slice([], 0, 0)
+      const { rows, total, hasMore } = await find(term, limit, offset, true)
+      return { total, hasMore, items: rows.map(artist).filter(a => a.id && a.name) }
     },
     searchAlbums: albums,
     async searchPlaylists(input, limit, offset) {
-      const fav = /(?:favlist\?[^#\s]*fid=|^fid[:：])([1-9]\d*)/i.exec(input)
+      const fav = favorite.exec(input.trim())
       if (fav) {
-        const { info } = await api.get('v3/fav/resource/list', { media_id: fav[1], pn: 1, ps: 20, platform: 'web' })
-        if (!info) return { items: [] }
-        return slice([{ id: 'fav:' + fav[1], title: text(info.title), coverUrl: image(info.cover),
+        const { info, medias } = await favoritePage(api, fav[1])
+        return slice([{ id: 'fav:' + fav[1], title: text(info.title), coverUrl: favoriteCover(info, medias),
           trackCount: info.media_count, creatorName: text(info.upper?.name) }], offset, limit)
       }
       const result = await albums(input, limit, offset)
       return { ...result, items: result.items.map(a => ({ ...a, isOwned: false })) }
     },
-    async suggestions(keyword, limit) {
+    async suggestions(input, limit) {
       const ticket = ++suggestion
-      if (!keyword.trim()) return []
-      await new Promise(resolve => setTimeout(resolve, 130))
-      if (ticket !== suggestion) return []
-      const data = await api.get(SUGGEST, { term: keyword, main_ver: 'v1', func: 'suggest', suggest_type: 'accurate', sub_type: 'tag' })
+      const keyword = normalize(input)
+      if (!keyword || !limit || direct.test(keyword) || favorite.test(keyword)) return []
+      if (api.verification.pending) return [verifyCommand]
+      if (keyword === verifyCommand) return []
+      await new Promise(resolve => setTimeout(resolve, 320))
+      if (ticket !== suggestion || api.verification.pending) return []
+      const data = await api.get(SUGGEST, { term: keyword, main_ver: 'v1', func: 'suggest', suggest_type: 'accurate', sub_type: 'tag' },
+        { ttl: 300000 })
       if (ticket !== suggestion) return []
       return list(data.tag).map(t => text(t.value || t.term)).filter(Boolean).slice(0, limit)
     }
   }
 }
 
-export function catalog(api: Client, playlistDetail: (p: Playlist) => Promise<{ playlist: Playlist; songs: Song[] }>): Capabilities {
+export function catalog(api: Client, playlistDetail: (p: Playlist) => Promise<{ playlist: Playlist; songs: Song[] }>,
+  playlistCover: (p: Playlist) => Promise<string | null>): Capabilities {
   function validMid(a: Artist) {
     return numberId(a.id) || api.fail('not-found', '请在歌手搜索中选择 UP 主')
   }
   async function tracks(a: Artist, limit: number, offset: number) {
     const mid = validMid(a), start = offset % 30
-    let data: Row
-    try {
-      data = await api.get('space/wbi/arc/search', { mid, pn: 1 + Math.floor(offset / 30), ps: 30, order: 'pubdate' }, { sign: true })
-    } catch (e) {
-      // If the full archive asks for verification, show only the preview
-      // published on this UP's public search card. Never retry the challenge.
-      if (code(e) !== 'rate-limited' || !a.name || offset >= 30) throw e
-      const keyword = a.name.replace(/^UP主 · /, '')
-      const preview = await api.get('web-interface/search/type', { keyword, page: 1, page_size: 20, search_type: 'bili_user' })
-      const profile = list(preview.result).find(r => numberId(r.mid) === mid)
-      if (!profile) throw e
-      const page = slice(list(profile.res), offset, limit)
-      return { items: await songs(api, page.items), hasMore: page.hasMore, name: text(profile.uname) }
-    }
+    const keyword = a.name.replace(/^UP主 · /, '') || mid
+    const data = await api.get('space/wbi/arc/search',
+      { mid, pn: 1 + Math.floor(offset / 30), ps: 30, order: 'pubdate' }, { sign: true, search: keyword })
     const rows = list(data.list?.vlist).slice(start, start + limit)
     return { items: await songs(api, rows), hasMore: rows.length > 0 && offset + rows.length < data.page?.count, name: text(rows[0]?.author) || a.name }
   }
@@ -177,7 +210,7 @@ export function catalog(api: Client, playlistDetail: (p: Playlist) => Promise<{ 
       }
     },
     'catalog@1': {
-      getPlaylistDetail: playlistDetail,
+      getPlaylistDetail: playlistDetail, getPlaylistCover: playlistCover,
       getAlbumDetail: album => collectionDetail(api, album),
       getArtistTracks: tracks,
       async getArtistDetail(a) {

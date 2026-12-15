@@ -1,4 +1,5 @@
 import type { Coda, CodaResponse, FetchInit } from '../sdk/coda'
+import { SearchVerification } from './verification'
 
 export const SITE = 'https://www.bilibili.com/'
 export const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36'
@@ -25,6 +26,7 @@ export function query(values: Params, signing = false) {
 
 interface Options {
   sign?: boolean
+  search?: string
   ttl?: number
   priority?: boolean
   form?: Record<string, string>
@@ -32,7 +34,16 @@ interface Options {
   receive?: (response: CodaResponse) => void
   group?: string
 }
+type Cooldown = { until: number; status: number; verification: boolean }
 type Entry = { until: number; result: Promise<any>; group: string }
+
+function voucher(body?: Row) {
+  const value = body?.data?.v_voucher || body?.result?.v_voucher || body?.v_voucher
+  return safeCookie(value) ? value : ''
+}
+function needsVerification(body?: Row) {
+  return !!voucher(body) || [-352, -401, -105].includes(body?.code)
+}
 
 export function safeCookie(value: unknown): value is string {
   return typeof value === 'string' && /^[\x21-\x7e]{1,2048}$/.test(value) && !/[;,\\"]/.test(value)
@@ -43,9 +54,11 @@ export class Client {
   private cache = new Map<string, Entry>()
   private active = new Map<symbol, number>()
   private next = 0
-  private blocked = new Map<string, number>()
+  readonly verification = new SearchVerification(this)
+  private nextSearch = 0
+  private blocked = new Map<string, Cooldown>()
   private closed = false
-  private guest = ''
+  private guest: Credentials = {}
   private expired = false
   constructor(readonly coda: Coda, readonly session?: Credentials) {}
 
@@ -62,6 +75,7 @@ export class Client {
   }
   dispose() {
     this.closed = true
+    this.verification.close()
     this.active.clear()
     this.cache.clear()
   }
@@ -92,32 +106,37 @@ export class Client {
   // Keep each timer with the invocation that owns it. QuickJS drops that
   // invocation's timers on cancellation. A global queue would stall every
   // subsequent song. Leave one slot for the player during bulk catalog reads.
-  private async acquire(priority: boolean, timeout: number) {
+  private async acquire(priority: boolean, timeout: number, scope: string, pace: boolean) {
     const end = Date.now() + 8000
     for (;;) {
       this.check()
       const now = Date.now()
       if (now >= end) this.fail('rate-limited', '请求较多，请稍后重试')
       for (const [key, until] of this.active) if (until <= now) this.active.delete(key)
-      if (this.active.size < (priority ? 4 : 3) && now >= this.next) {
+      if (scope === 'search') this.verification.guard()
+      const next = pace ? Math.max(this.next, this.nextSearch) : this.next
+      if (this.active.size < (priority ? 4 : 3) && now >= next) {
+        if (pace) this.nextSearch = now + 750
         this.next = now + (priority ? 35 : 115)
         const key = Symbol()
         this.active.set(key, now + timeout + 250)
         return key
       }
-      await new Promise(resolve => setTimeout(resolve, Math.max(this.next - now, priority ? 20 : 70)))
+      await new Promise(resolve => setTimeout(resolve, Math.max(next - now, priority ? 20 : 70)))
     }
   }
 
   async fetch(url: string, init: FetchInit = {}, priority = false, scope = ''): Promise<CodaResponse> {
     const host = url.split('/')[2]
     const timeout = init.timeout || 5500
-    const token = await this.acquire(priority, timeout)
+    const token = await this.acquire(priority, timeout, scope, scope === 'search' && url.includes('/search/type?'))
     try {
       this.check()
       if (this.expired && this.session) this.authError()
-      if ([host, scope].some(k => k && (this.blocked.get(k) || 0) > Date.now()))
-        this.fail('rate-limited', '哔哩哔哩要求稍后再试')
+      for (const key of [host, scope]) {
+        const block = key && this.blocked.get(key)
+        if (block && block.until > Date.now()) this.explain(block)
+      }
       let response: CodaResponse
       try {
         response = await this.coda.net.fetch(url, { timeout, userAgent: UA, redirect: 'error', ...init, cookies: false })
@@ -127,22 +146,26 @@ export class Client {
         this.fail('network', '连接哔哩哔哩失败')
       }
       this.check()
-      if (response.status === 429 || response.status === 412) {
+      if (response.status === 429 || (response.status === 412 && scope !== 'search')) {
         const delay = response.headers.get('Retry-After') || ''
         const wait = Number(delay) * 1000 || Date.parse(delay) - Date.now() || 60000
-        this.blocked.set(response.status === 429 || delay ? host : scope || host, Date.now() + Math.max(1000, wait))
-        this.fail('rate-limited', '请求过于频繁，请稍后再试', response.status)
+        this.block(response.status === 429 || delay ? host : scope || host, response.status, false, wait)
       }
       return response
     } finally { this.active.delete(token) }
   }
 
   async identifyGuest() {
-    if (this.session || this.guest) return
+    if (this.session || this.guest.buvid3 || this.guest.buvid4) return
     try {
       const fp = await this.get('frontend/finger/spi', {}, { ttl: 3600000 })
-      this.guest = [3, 4].flatMap(i => safeCookie(fp['b_' + i]) ? ['buvid' + i + '=' + fp['b_' + i]] : []).join('; ')
+      for (const i of [3, 4]) if (safeCookie(fp['b_' + i])) this.guest['buvid' + i] = fp['b_' + i]
     } catch (e) { if (code(e) !== 'network') throw e }
+  }
+  deviceCookies() {
+    const fields = this.session || this.guest
+    return ['buvid3', 'buvid4'].filter(k => safeCookie(fields[k]))
+      .map(name => ({ name, value: fields[name], domain: '.bilibili.com', path: '/' }))
   }
   private async sign(params: Params) {
     const { wbi_img: w } = await this.nav()
@@ -165,18 +188,26 @@ export class Client {
     if (!csrf) this.fail('auth-required', '登录凭证不完整，请重新登录')
     return this.request(path, {}, { form: { ...form, csrf } })
   }
+  async gaia(action: 'register' | 'validate', fields: Credentials) {
+    const csrf = this.session?.bili_jct
+    const form = csrf ? { ...fields, csrf } : fields
+    return this.request('gaia-vgate/v1/' + action, {}, { form })
+  }
   private async request(path: string, params: Params, opts: Options): Promise<Row> {
     const api = !path.includes('://')
     const base = api ? API + path : path
     if (!api && base !== SUGGEST && base !== QR + 'generate' && base !== QR + 'poll')
       this.fail('permission-denied', '不支持的接口')
+    const scope = opts.search ? 'search' : path
+    if (opts.search) this.verification.guard()
     const headers: Record<string, string> = { ...web, Accept: 'application/json' }
     if (api) {
       if (path !== 'frontend/finger/spi' && path !== 'web-interface/nav') await this.identifyGuest()
-      if (this.session && !this.expired) {
-        headers.Cookie = ['SESSDATA','bili_jct','DedeUserID','DedeUserID__ckMd5','buvid3','buvid4']
-          .filter(k => safeCookie(this.session![k])).map(k => k + '=' + this.session![k]).join('; ')
-      } else if (this.guest) headers.Cookie = this.guest
+      const fields = this.session || this.guest
+      const cookies = ['SESSDATA','bili_jct','DedeUserID','DedeUserID__ckMd5','buvid3','buvid4']
+        .filter(k => safeCookie(fields[k])).map(k => k + '=' + fields[k])
+      if (opts.search && this.verification.token) cookies.push('x-bili-gaia-vtoken=' + this.verification.token)
+      if (cookies.length) headers.Cookie = cookies.join('; ')
     }
     for (let attempt = 0; ; attempt++) {
       const encoded = opts.sign ? await this.sign(params) : query(params)
@@ -184,21 +215,31 @@ export class Client {
       try {
         res = await this.fetch(base + (encoded ? '?' + encoded : ''), {
           headers, timeout: opts.timeout || 5500, ...(opts.form ? { method: 'POST', form: opts.form } : {})
-        }, opts.priority, path)
+        }, opts.priority, scope)
         if (res.status >= 500) this.fail('network', '哔哩哔哩暂时不可用', res.status)
       } catch (e) {
         if (!attempt && api && !opts.form && code(e) === 'network') continue
         throw e
       }
       if (res.status === 401) this.authError()
-      if ([403, 418].includes(res.status)) this.challenge(path, res.status)
+      if ([403, 412, 418].includes(res.status)) {
+        let denied: Row | undefined
+        try { denied = await res.json() } catch { /* CDN and rate-limit pages can be HTML */ }
+        this.check()
+        if (opts.search && needsVerification(denied)) this.verification.require(opts.search, res.status, voucher(denied))
+        this.block(scope, res.status, needsVerification(denied))
+      }
       if (!res.ok) this.fail(res.status === 404 ? 'not-found' : 'network', '接口请求失败', res.status)
       let body: Row
       try { body = await res.json() } catch { this.fail('network', '接口没有返回 JSON，可能需要网页验证') }
       this.check()
       const status = body?.code
       const data = body?.data ?? body?.result
-      if (data?.v_voucher || [-352, -412, -509, -401, -105].includes(status)) this.challenge(path, status)
+      if (needsVerification(body)) {
+        if (opts.search) this.verification.require(opts.search, status, voucher(body))
+        this.block(scope, status, true)
+      }
+      if (status === -412 || status === -509) this.block(scope, status)
       if (status === -101 && path === 'web-interface/nav' && !this.session && data?.wbi_img) return data
       if (status === -101 || status === -111) this.authError()
       if (status === -403 && opts.sign && !attempt && !opts.form) { this.invalidate('nav'); continue }
@@ -215,8 +256,15 @@ export class Client {
     this.cache.clear()
     this.fail('auth-required', '登录已失效，请重新登录')
   }
-  private challenge(scope: string, status: number): never {
-    this.blocked.set(scope, Date.now() + 60000)
-    this.fail('rate-limited', '哔哩哔哩要求验证，请在官网完成验证或重新登录后稍候再试', status)
+  private block(scope: string, status: number, verification = false, wait = 60000): never {
+    const block = { until: Date.now() + Math.max(1000, wait), status, verification }
+    this.blocked.set(scope, block)
+    this.explain(block)
+  }
+  private explain(block: Cooldown): never {
+    const { status, verification, until } = block
+    if (verification) this.fail('verification-required', '哔哩哔哩要求人机验证，请在官网完成验证后重试', status)
+    const reason = [403, 412, 418, -412].includes(status) ? '哔哩哔哩暂时限制访问' : '请求过于频繁'
+    this.fail('rate-limited', reason + '，请在 ' + Math.ceil((until - Date.now()) / 1000) + ' 秒后再试', status)
   }
 }

@@ -6,9 +6,9 @@
       "name": "Bilibili",
       "author": "FeoEarth",
       "description": "听哔哩哔哩音乐区、热歌、合集与多 P 视频，支持短信登录、扫码登录和收藏夹同步。",
-      "version": "1.1.0",
-      "url": "https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/v1.1.0/bilibili.codaplugin",
-      "sha256": "84d2f6cc220b4a4988eb7b22288a28d3fac29c9b48eb5c76b7182be59d9bf9e0"
+      "version": "1.2.0",
+      "url": "https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/v1.2.0/bilibili.codaplugin",
+      "sha256": "b982708e1d39b933b3b556e8534a395ac59985897848124bcf4b732536be1e0d"
     }
   ]
 }

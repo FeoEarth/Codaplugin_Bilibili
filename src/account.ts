@@ -12,7 +12,7 @@ function account(api: Client, pairs: Iterable<[string, string]>) {
   return fields
 }
 
-export function auth(coda: Coda, replace: (session?: Credentials) => void) {
+export function auth(coda: Coda, current: () => Client, replace: (session?: Credentials) => void) {
   let flow: Client | undefined
   let qrKey = ''
   function cancel() {
@@ -104,7 +104,7 @@ export function auth(coda: Coda, replace: (session?: Credentials) => void) {
       })
     },
     async cancelQr(key) { if (key && key === qrKey) cancel() },
-    async cancelLogin() { cancel() },
+    async cancelLogin() { current().verification.cancelPage(); cancel() },
     async restoreSession(input) {
       cancel()
       try { replace(input && Object.keys(input).length ? restored(input) : undefined) }
@@ -120,6 +120,8 @@ export function auth(coda: Coda, replace: (session?: Credentials) => void) {
   }
   if (typeof coda.ui?.openWebSession === 'function') capability.webLogin = async () => {
     const client = begin()
+    await current().verification.beforeWebLogin()
+    client.check()
     const result = await coda.ui.openWebSession({
       url: 'https://passport.bilibili.com/login', title: '登录哔哩哔哩',
       // The Android and Windows hosts return only the named cookies.

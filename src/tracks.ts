@@ -1,4 +1,5 @@
 import type { ForeignSong, Song } from '../sdk/coda'
+import { credit } from './metadata'
 import { Client, code, list, numberId, type Row, web } from './client'
 
 export const bv = (v: unknown) => /^BV[0-9a-zA-Z]{10}$/.test(String(v)) ? String(v) : ''
@@ -22,43 +23,7 @@ export function identity(api: Client, song: Song | ForeignSong) {
   return { bvid, cid }
 }
 
-const versions = [
-  [/翻唱|翻弹|翻奏|\bcover\b/i, '翻唱'], [/现场|現場|演唱会|\blive\b/i, '现场'],
-  [/混音|\bremix\b|变速|加速版|慢速版/i, '混音'], [/伴奏|纯音乐|\binstrumental\b/i, '伴奏'],
-  [/串烧|歌单|合集|连播|首精选|\d+首|medley/i, '合集'], [/\bMV\b|音乐录影带/i, 'MV']
-] as const
-
-function credit(raw: string, parent: string, multi: boolean, duration: number) {
-  const title = multi ? raw.replace(/^\s*\d{1,4}\s*[.、]\s+/, '') : raw
-  const tags = versions.filter(([re, kind]) => re.test(title) || (multi && kind !== '合集' && re.test(parent)))
-    .map(([, kind]) => kind)
-  const anthology = tags.includes('合集') || duration > 1200
-  let singer = '', name = title
-  if (!anthology) {
-    const explicit = /(?:演唱|翻唱|歌手|主唱|vocal|cover by)\s*[:：]\s*([^，,。\[\]【】|/]{1,40})/i.exec(title)
-    const quoted = /^(?:【[^】]+】\s*)?([^【】《》|:：]{1,35}?)?\s*《([^》]+)》/.exec(title)
-    const split = /^(.{1,45}?)\s+[-–—]\s+(.{1,80})$/.exec(title)
-    if (explicit) singer = explicit[1]
-    else if (!tags.includes('翻唱') && quoted?.[1] && !/[推荐精选听】]/.test(quoted[1])) singer = quoted[1]
-    else if (split && !tags.includes('翻唱') && !/[【】《》]/.test(split[1])) {
-      singer = split[1]; name = split[2]
-    } else if (multi) {
-      // A repeated artist in the anthology title disambiguates “song-artist”.
-      const pair = /^([^-]+)-([^-]+)$/.exec(title)
-      if (pair && !tags.includes('翻唱')) {
-        const [, left, right] = pair.map(s => s.trim())
-        if (left.length > 1 && parent.includes(left) && !parent.includes(right)) { singer = left; name = right }
-        if (right.length > 1 && parent.includes(right) && !parent.includes(left)) { singer = right; name = left }
-      }
-    }
-    if (singer && quoted && !tags.includes('翻唱') && !title.slice(quoted[0].length).trim()) name = quoted[2]
-  }
-  // Keep version evidence in host-visible fields as well as in private data.
-  for (const [re, kind] of versions) if (tags.includes(kind) && !re.test(name)) name += '（' + kind + '）'
-  return { name, singer: singer.trim(), tags, anthology }
-}
-
-export function track(row: Row, part?: Row): Song {
+export function track(row: Row, part?: Row, known?: Set<string>): Song {
   const bvid = bv(row.bvid), cid = numberId(part?.cid || row.cid || row.ugc?.first_cid)
   const aid = numberId(row.aid || row.id)
   const owner = row.owner || row.upper || (typeof row.author === 'object' ? row.author : null)
@@ -68,7 +33,8 @@ export function track(row: Row, part?: Row): Song {
   const multi = Math.max(Number(row.videos || row.page || 0), row.pages?.length || 0) > 1
   const title = (multi && text(part?.part)) || parent || bvid
   const seconds = Number(part?.duration ?? row.duration) || 0
-  const { name, singer, tags, anthology } = credit(title, parent, multi, seconds)
+  const desc = [row.desc, row.description, row.intro].find(v => typeof v === 'string' && v.length) || ''
+  const { name, singer, tags, anthology } = credit(title, parent, multi, seconds, desc, known)
   const season = row.ugc_season
   const album = multi ? { id: 'parts:' + bvid, name: parent }
     : numberId(season?.id) && mid ? { id: 'season:' + mid + ':' + season.id, name: text(season.title) } : undefined
@@ -82,10 +48,10 @@ export function track(row: Row, part?: Row): Song {
   }
 }
 
-export async function view(api: Client, id: string) {
+export async function view(api: Client, id: string, search?: string) {
   const bvid = bv(id), aid = numberId(id)
   if (!bvid && !aid) api.fail('not-found', '无效的视频编号')
-  const row = await api.get('web-interface/view', bvid ? { bvid } : { aid }, { ttl: 600000 })
+  const row = await api.get('web-interface/view', bvid ? { bvid } : { aid }, { ttl: 600000, search })
   if (!bv(row.bvid) || (bvid && bvid !== row.bvid) || (aid && aid !== String(row.aid)))
     api.fail('not-found', '视频已失效或无法访问')
   return row
@@ -116,19 +82,32 @@ export async function mapLimited<T, R>(items: T[], run: (v: T) => Promise<R>, co
 
 // Search cards often have only a BV. Never persist an unstable “P1” alias.
 // Keep first-page duration separate from an anthology's aggregate duration.
-export async function songs(api: Client, rows: Row[], expand = false): Promise<Song[]> {
+export async function songs(api: Client, rows: Row[], expand = false, search?: string): Promise<Song[]> {
+  const known = new Set<string>()
+  if (search) {
+    // An explicit artist《title》 on this page disambiguates title-artist
+    // only when both names also appear verbatim in the other upload.
+    for (const row of rows) {
+      if (!/《[^》]+》/.test(row.title) || row.videos !== 1) continue
+      const song = track(row)
+      if (song.data?.singer && !song.data.anthology) known.add(song.title + '\t' + song.data.singer)
+    }
+  }
+  // A partial card response must not turn into a burst of 20 lookups.
+  let missing = 0
   const results = await mapLimited(rows.filter(r => bv(r.bvid)), async row => {
     const cid = numberId(row.cid || row.ugc?.first_cid)
+    if (search && !cid && ++missing > 2) return []
     const multi = Number(row.videos || row.page || 1) > 1
-    if (cid && !multi && (row.videos || row.page || row.duration <= 1200)) return [track(row)]
+    if (cid && !multi && (row.videos || row.page || row.duration <= 1200)) return [track(row, undefined, known)]
     try {
-      const resolved = parts(await view(api, row.bvid))
+      const resolved = parts(await view(api, row.bvid, search))
       return expand ? resolved : resolved.slice(0, 1)
     } catch (e) {
       if (code(e) === 'not-found') return []
       throw e
     }
-  })
+  }, search ? 2 : 4)
   return [...new Map(results.flat().map(s => [s.id, s])).values()]
 }
 
@@ -136,8 +115,11 @@ export async function importVideo(api: Client, input: string) {
   let raw = input.trim()
   const short = /(?:^|\s)(?:https?:\/\/)?(b23\.tv|bili2233\.cn)\/([\w-]{2,32})(?=[?\s#]|$)/i.exec(raw)
   if (short) {
-    const res = await api.fetch('https://' + short[1].toLowerCase() + '/' + short[2], { redirect: 'manual', headers: web })
-    raw = res.headers.get('location') || ''
+    const url = 'https://' + short[1].toLowerCase() + '/' + short[2]
+    raw = await api.memo(url, 300000, async () => {
+      const res = await api.fetch(url, { redirect: 'manual', headers: web })
+      return res.headers.get('location') || ''
+    })
     if (!/^https?:\/\/(?:(?:www|m)\.)?bilibili\.com\/video\//i.test(raw))
       api.fail('not-found', '短链接没有指向哔哩哔哩视频')
   }

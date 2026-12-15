@@ -4,23 +4,29 @@ import { identity, text, view } from './tracks'
 
 function lrc(raw: unknown, duration: number) {
   if (typeof raw !== 'string') return
-  const lines = raw.trim().split(/\r?\n/).filter(line => /^\[\d{1,3}:[0-5]\d(?:[.:]\d{1,3})?\]\s*\S/.test(line))
-  const usable = lines.every(line => {
-    const [, m, s] = /^\[(\d+):(\d+)/.exec(line)!
-    return 60 * Number(m) + Number(s) <= duration + 2
-  })
-  if (usable && lines.length >= 3) return lines.join('\n')
+  const offset = Number(/^\s*\[offset:\s*([+-]?\d+)\s*\]/im.exec(raw)?.[1] || 0)
+  const rows: Row[] = []
+  for (const line of raw.trim().split(/\r?\n/)) {
+    const match = /^\s*((?:\[\d{1,3}:[0-5]\d(?:[.:]\d{1,3})?\])+)([^\r\n]*)$/.exec(line)
+    if (!match || !match[2].trim()) continue
+    for (const [, m, s, fraction] of match[1].matchAll(/\[(\d+):(\d+)(?:[.:](\d+))?\]/g)) {
+      const from = Number(m) * 60 + Number(s) + (Number((fraction || '').padEnd(3, '0')) - offset) / 1000
+      rows.push({ from, content: match[2] })
+    }
+  }
+  return timed(rows.sort((a, b) => a.from - b.from), duration)
 }
 
 function timed(rows: Row[], duration: number) {
+  if (!Number.isFinite(duration) || duration <= 0) return
   let previous = -1
   const lines: string[] = []
+  const pad = (v: number, digits = 2) => String(v).padStart(digits, '0')
   for (const row of rows) {
     const words = text(row.content)
     const ms = Math.round(row.from * 1000)
-    if (!words || !Number.isFinite(ms) || ms <= previous || ms > (duration + 2) * 1000) return
+    if (!words || !Number.isFinite(row.from) || ms <= previous || ms > (duration + 2) * 1000) return
     previous = ms
-    const pad = (v: number, digits = 2) => String(v).padStart(digits, '0')
     lines.push('[' + pad(Math.floor(ms / 60000)) + ':' + pad(Math.floor(ms / 1000) % 60) +
       '.' + pad(ms % 1000, 3) + ']' + words)
   }
@@ -46,7 +52,8 @@ export function lyrics(api: Client): NonNullable<Capabilities['lyrics@1']> {
       const part = list(video.pages).find(p => String(p.cid) === cid)
       if (!part) return {}
       const duration = Number(part.duration)
-      if (video.pages.length === 1 && /歌词|歌詞|\b(?:lyrics?|lrc)\b/i.test(video.desc)) {
+      const label = /歌词|歌詞|\b(?:lyrics?|lrc)\b/i
+      if (video.pages.length === 1 && label.test(video.desc)) {
         const embedded = lrc(video.desc, duration)
         if (embedded) return { lrc: embedded }
       }
@@ -64,17 +71,27 @@ export function lyrics(api: Client): NonNullable<Capabilities['lyrics@1']> {
       }
       const data = await api.get('player/wbi/v2', { bvid, cid }, { sign: true, ttl: 300000 })
       if (String(data.cid) !== cid || data.bvid !== bvid || data.need_login_subtitle) return {}
-      const label = /歌词|歌詞|\blyrics?\b/i
-      const subtitle = list(data.subtitle?.subtitles).find(s =>
+      const lyricTracks = list(data.subtitle?.subtitles).filter(s =>
         Number(s.type || 0) === 0 && Number(s.ai_type || 0) === 0 && !/^ai-/i.test(s.lan) &&
         (label.test(s.lan_doc) || label.test(s.title)))
-      if (!subtitle) return {}
-      const content = await lyricFile(api, subtitle.subtitle_url)
-      if (!content) return {}
-      let rows: Row[]
-      try { rows = list(JSON.parse(content)?.body) } catch { return {} }
-      const lines = timed(rows, duration)
-      return lines ? { lrc: lines } : {}
+      const translated = (s: Row) => /翻译|译文|翻譯|譯文|translation/i.test(s.lan_doc + ' ' + s.title)
+      async function read(s: Row) {
+        const content = await lyricFile(api, s.subtitle_url)
+        if (!content) return
+        try { return timed(list(JSON.parse(content)?.body), duration) } catch { return }
+      }
+      const primary = lyricTracks.find(s => !translated(s))
+      if (!primary) return {}
+      const original = await read(primary)
+      if (!original) return {}
+      const secondary = lyricTracks.find(s => translated(s) && s.subtitle_url !== primary.subtitle_url)
+      if (secondary) {
+        try {
+          const translation = await read(secondary)
+          if (translation) return { lrc: original, translation }
+        } catch (e) { if (code(e) !== 'network') throw e }
+      }
+      return { lrc: original }
     }
   }
 }
