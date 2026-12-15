@@ -2,7 +2,7 @@ import type { Album, Artist, Capabilities, Page, Playlist, Song } from '../sdk/c
 import { Client, code, list, numberId, SUGGEST, type Row } from './client'
 import { verifyCommand } from './verification'
 import { favoriteCover, favoritePage } from './favorites'
-import { bv, identity, image, importVideo, mapLimited, parts, songs, text, view } from './tracks'
+import { bv, identity, image, importVideo, mapLimited, parts, songs, text, track, view } from './tracks'
 
 export function slice<T>(rows: T[], offset: number, limit: number): Page<T> {
   const items = rows.slice(offset, offset + limit)
@@ -102,11 +102,12 @@ async function videoCards(api: Client, hits: Row[], keyword: string) {
 
 export function search(api: Client): NonNullable<Capabilities['search@1']> {
   let suggestion = 0
-  async function find(input: string, limit: number, offset: number, user = false) {
+  async function find(input: string, limit: number, offset: number, kind: 'video' | 'album' | 'artist' = 'video') {
+    const user = kind === 'artist'
     const all = /^(?:全站|all)[:：]/i.test(input)
     const keyword = input.replace(/^(?:音乐|全站|music|all)[:：]\s*/i, '')
     const size = 20, page = Math.floor(offset / size) + 1
-    if (!keyword || limit <= 0) return { rows: [], total: 0, hasMore: false, keyword }
+    if (!keyword || limit <= 0) return { rows: [], total: 0, hasMore: false, keyword, known: undefined }
     const data = await api.get('web-interface/search/type', {
       keyword, page, page_size: size, search_type: user ? 'bili_user' : 'video',
       ...(!user && !all ? { tids: 3 } : {})
@@ -114,9 +115,17 @@ export function search(api: Client): NonNullable<Capabilities['search@1']> {
     const start = offset % size
     const hits = list(data.result).slice(0, size)
     const full = user ? hits : await videoCards(api, hits, input)
+    // Use unambiguous credits on the full page to disambiguate a matching
+    // "title-artist" pair, independent of the host's requested window.
+    const known = new Set<string>()
+    if (kind === 'video') for (const row of full) {
+      if (!/《[^》]+》/.test(row.title) || row.videos !== 1) continue
+      const song = track(row)
+      if (song.data?.singer && !song.data.anthology) known.add(song.title + '\t' + song.data.singer)
+    }
     const rows = full.slice(start, start + limit)
     const total = Number(data.numResults) || 0
-    return { rows, total, hasMore: rows.length > 0 && offset + rows.length < total, keyword: input }
+    return { rows, total, hasMore: rows.length > 0 && offset + rows.length < total, keyword: input, known }
   }
   async function albums(input: string, limit: number, offset: number) {
     suggestion++
@@ -124,7 +133,7 @@ export function search(api: Client): NonNullable<Capabilities['search@1']> {
     if (!keyword || keyword === verifyCommand || favorite.test(keyword) || !limit) return slice([], 0, 0)
     const imported = await importVideo(api, keyword)
     if (imported) return slice(collections(imported.row), offset, limit)
-    const { rows, hasMore, keyword: term } = await find(keyword, limit, offset)
+    const { rows, hasMore, keyword: term } = await find(keyword, limit, offset, 'album')
     const seen = new Set<string>()
     const groups = await mapLimited(rows, async row => {
       const season = numberId(row.season_id)
@@ -147,14 +156,14 @@ export function search(api: Client): NonNullable<Capabilities['search@1']> {
         const imported = await importVideo(api, keyword)
         if (imported) return slice(imported.items, offset, limit)
       }
-      const { rows, keyword: term, ...page } = await find(keyword, limit, offset)
-      return { ...page, items: await songs(api, rows, false, term) }
+      const { rows, keyword: term, known, ...page } = await find(keyword, limit, offset)
+      return { ...page, items: await songs(api, rows, false, term, known) }
     },
     async searchArtists(input, limit, offset) {
       suggestion++
       const term = normalize(input)
       if (term === verifyCommand || direct.test(term) || favorite.test(term)) return slice([], 0, 0)
-      const { rows, total, hasMore } = await find(term, limit, offset, true)
+      const { rows, total, hasMore } = await find(term, limit, offset, 'artist')
       return { total, hasMore, items: rows.map(artist).filter(a => a.id && a.name) }
     },
     searchAlbums: albums,

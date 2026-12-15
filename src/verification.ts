@@ -53,7 +53,7 @@ export class SearchVerification {
   async beforeWebLogin() {
     if (!this.apple || !this.pending || !this.ticket || !this.api.coda.ui?.openPage) return
     if (this.opening) this.api.fail('rate-limited', '请先完成搜索验证')
-    await this.solve()
+    if (!await this.solve()) return
     this.api.coda.ui.toast?.('搜索验证已通过。可以继续登录，或关闭登录页重新搜索')
   }
   private async solve() {
@@ -82,6 +82,7 @@ export class SearchVerification {
   private async present() {
     const api = this.api
     api.check()
+    if (this.page) api.fail('rate-limited', '请先完成搜索验证')
     if (!this.pending) api.fail('unavailable', '没有待处理的验证，请重新搜索')
     const { ui } = api.coda
     const term = this.term
@@ -108,6 +109,7 @@ export class SearchVerification {
     const token = result.cookies.find(c => c.name === cookieName &&
       /^\.?(?:search\.)?bilibili\.com$/i.test(c.domain) && safeCookie(c.value))
     if (token) this.pass = { value: token.value, expires: Date.now() + 110000 }
+    this.ticket = ''
     this.until = 0
     return term
   }

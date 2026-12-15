@@ -146,7 +146,7 @@ export class Client {
         this.fail('network', '连接哔哩哔哩失败')
       }
       this.check()
-      if (response.status === 429 || (response.status === 412 && scope !== 'search')) {
+      if (response.status === 429 || response.status === 412 && (scope !== 'search' || response.headers.get('Retry-After'))) {
         const delay = response.headers.get('Retry-After') || ''
         const wait = Number(delay) * 1000 || Date.parse(delay) - Date.now() || 60000
         this.block(response.status === 429 || delay ? host : scope || host, response.status, false, wait)
@@ -253,6 +253,7 @@ export class Client {
   }
   private authError(): never {
     this.expired = true
+    this.verification.close()
     this.cache.clear()
     this.fail('auth-required', '登录已失效，请重新登录')
   }

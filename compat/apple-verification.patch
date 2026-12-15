@@ -1,0 +1,73 @@
+diff --git a/Sources/Coda/Core/Plugins/ScriptPlatform+Capabilities.swift b/Sources/Coda/Core/Plugins/ScriptPlatform+Capabilities.swift
+--- a/Sources/Coda/Core/Plugins/ScriptPlatform+Capabilities.swift
++++ b/Sources/Coda/Core/Plugins/ScriptPlatform+Capabilities.swift
+@@ -83,7 +83,13 @@
+         func page(_ member: String) async throws -> (JSONValue, Int?) {
+             let ticket = MusicProviderContext.shared.ticket
+             guard has("search@1", member) else { throw MusicProviderError.unsupported }
+-            let value = try await runtime.invoke(source: source.id, capability: "search@1", member: member, arguments)
++            let interactive = manifest.id == "bilibili" && source.id == "bilibili" &&
++                member == "searchSongs" && keyword == "B站验证" && offset == 0
++            let interface = PluginInterface.shared
++            if interactive { interface.beginVerification() }
++            defer { if interactive { interface.endVerification() } }
++            let value = try await runtime.invoke(source: source.id, capability: "search@1", member: member,
++                                                 arguments, timeout: interactive ? 210 : nil)
+             await store.prepareCatalog()
+             try MusicProviderContext.shared.check(ticket)
+             return (value, value["total"]?.int)
+diff --git a/Sources/Coda/Features/Pages/Plugins/PluginInterface.swift b/Sources/Coda/Features/Pages/Plugins/PluginInterface.swift
+--- a/Sources/Coda/Features/Pages/Plugins/PluginInterface.swift
++++ b/Sources/Coda/Features/Pages/Plugins/PluginInterface.swift
+@@ -18,6 +18,16 @@
+     /// The plugin page shown over the sign-in page.
+     @Published private(set) var page: PluginWebPage?
+     /// Sign-ins in progress, the only places that show a plugin page.
++    private var verificationRequests = 0
++    @Published private(set) var verificationPage: PluginWebPage?
++
++    func beginVerification() { verificationRequests += 1 }
++
++    func endVerification() {
++        verificationRequests -= 1
++        if verificationRequests == 0 { verificationPage?.dismiss() }
++    }
++
+     private let signIns = NSHashTable<ScriptQRLogin>.weakObjects()
+     #if os(iOS)
+     private let picker = FilePicker()
+@@ -45,13 +55,22 @@
+     private func isSigningIn(_ plugin: PluginManifest) -> Bool { signIns.allObjects.contains { $0.pluginID == plugin.id } }
+ 
+     func show(_ page: PluginWebPage) -> Bool {
++        if verificationRequests > 0, page.plugin.id == "bilibili",
++           page.webView.url?.absoluteString == "https://passport.bilibili.com/robots.txt" {
++            if verificationPage !== page { verificationPage?.dismiss() }
++            verificationPage = page
++            return true
++        }
+         guard isSigningIn(page.plugin) else { return false }
+         if self.page !== page { self.page?.dismiss() }
+         self.page = page
+         return true
+     }
+ 
+-    func hide(_ page: PluginWebPage) { if self.page === page { self.page = nil } }
++    func hide(_ page: PluginWebPage) {
++        if self.page === page { self.page = nil }
++        if verificationPage === page { verificationPage = nil }
++    }
+ 
+     func openExternal(_ url: URL) {
+         guard ["http", "https"].contains(url.scheme?.lowercased() ?? "") else { return }
+@@ -269,6 +288,10 @@
+     func body(content: Content) -> some View {
+         content
+             .onAppear { interface.install() }
++            .sheet(item: Binding(get: { interface.verificationPage },
++                                 set: { if $0 == nil { interface.verificationPage?.dismiss() } })) { page in
++                PluginWebPageView(page: page).interactiveDismissDisabled()
++            }
+             .sheet(item: Binding(get: { interface.webSession.flatMap { $0.isOverSignIn ? nil : $0 } },
+                                  set: { if $0 == nil, interface.webSession?.isOverSignIn == false { interface.webSession?.cancel() } })) { session in
+                 PluginWebSessionView(session: session)

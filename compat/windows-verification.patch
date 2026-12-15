@@ -1,0 +1,51 @@
+diff --git a/src/main/kotlin/coda/plugins/CodaCalls.kt b/src/main/kotlin/coda/plugins/CodaCalls.kt
+--- a/src/main/kotlin/coda/plugins/CodaCalls.kt
++++ b/src/main/kotlin/coda/plugins/CodaCalls.kt
+@@ -3,0 +4 @@
++import coda.system.WebFailure
+@@ -26,0 +28 @@
++        @Volatile var verification: ((JSONArray) -> Any?)? = null
+@@ -62,0 +65,19 @@
++        // The host, not plugin JavaScript, binds this privilege to one explicit query.
++        if (manifest.id == "bilibili" && source == "bilibili" && capability == "search@1" &&
++            member == "searchSongs" && args.optString(0) == "B站验证" && args.optInt(2, -1) == 0 &&
++            bridge is DesktopBridge) {
++            val pages = bridge.searchVerification()
++            try {
++                return await(210_000L, capability, member) { id ->
++                    pending[id]?.verification = { options ->
++                        val operation = options.optString(0)
++                        if (operation !in setOf("open", "show", "evaluate", "close") ||
++                            operation == "open" && options.optJSONObject(2)?.optString("url") !=
++                                "https://passport.bilibili.com/robots.txt") denyPlugin("仅允许哔哩哔哩验证页")
++                        try { pages.call("ui.page", options) }
++                        catch (e: WebFailure) { throw PluginFailure(e.code, e.message ?: "网页验证失败") }
++                    }
++                    send("invoke", CodaWire.args(id, source, capability, member, args))
++                }
++            } finally { pages.close() }
++        }
+@@ -204,0 +226,2 @@
++                        if (method == "ui.page" && current() && origin?.result?.isDone == false)
++                            origin.verification?.let { return@asyncReply it(args) }
+diff --git a/src/main/kotlin/coda/plugins/PluginAccess.kt b/src/main/kotlin/coda/plugins/PluginAccess.kt
+--- a/src/main/kotlin/coda/plugins/PluginAccess.kt
++++ b/src/main/kotlin/coda/plugins/PluginAccess.kt
+@@ -43,0 +44,7 @@
++    }
++
++    // No account or session cookies enter the window. Keep the parent
++    // activation's revocation checks and interactive page grant.
++    fun verificationView() = PluginAccess(record, source, null, emptyMap(), data) {
++        check()
++        true
+diff --git a/src/main/kotlin/coda/plugins/DesktopBridge.kt b/src/main/kotlin/coda/plugins/DesktopBridge.kt
+--- a/src/main/kotlin/coda/plugins/DesktopBridge.kt
++++ b/src/main/kotlin/coda/plugins/DesktopBridge.kt
+@@ -33,0 +34,6 @@
++
++    fun searchVerification(): PluginWeb {
++        val view = access.verificationView()
++        return PluginWeb(view.hosts, { denyPlugin("验证页面不能加载插件脚本") }, view::requireLoginPage,
++            reserved = { url -> view.manifest.services.any { it.reserves(url) } })
++    }

@@ -40,7 +40,7 @@ export function track(row: Row, part?: Row, known?: Set<string>): Song {
     : numberId(season?.id) && mid ? { id: 'season:' + mid + ':' + season.id, name: text(season.title) } : undefined
   return {
     id: bvid + ':' + cid, title: name,
-    artists: singer ? [{ name: singer }] : [{ name: uploader ? 'UP主 · ' + uploader : '哔哩哔哩投稿', id: mid || undefined }],
+    artists: singer ? singer.split(/\s+[/&]\s+/).map(name => ({ name })) : [{ name: uploader ? 'UP主 · ' + uploader : '哔哩哔哩投稿', id: mid || undefined }],
     album, durationMs: seconds ? Math.round(seconds * 1000) : undefined,
     coverUrl: image(part?.first_frame) || image(row.pic || row.cover),
     data: { bvid, cid, aid, mid, uploader, singer, versions: tags, anthology,
@@ -82,17 +82,7 @@ export async function mapLimited<T, R>(items: T[], run: (v: T) => Promise<R>, co
 
 // Search cards often have only a BV. Never persist an unstable “P1” alias.
 // Keep first-page duration separate from an anthology's aggregate duration.
-export async function songs(api: Client, rows: Row[], expand = false, search?: string): Promise<Song[]> {
-  const known = new Set<string>()
-  if (search) {
-    // An explicit artist《title》 on this page disambiguates title-artist
-    // only when both names also appear verbatim in the other upload.
-    for (const row of rows) {
-      if (!/《[^》]+》/.test(row.title) || row.videos !== 1) continue
-      const song = track(row)
-      if (song.data?.singer && !song.data.anthology) known.add(song.title + '\t' + song.data.singer)
-    }
-  }
+export async function songs(api: Client, rows: Row[], expand = false, search?: string, known?: Set<string>): Promise<Song[]> {
   // A partial card response must not turn into a burst of 20 lookups.
   let missing = 0
   const results = await mapLimited(rows.filter(r => bv(r.bvid)), async row => {

@@ -7,6 +7,10 @@ on:
         type: choice
         options: [macos-latest, macos-26, macos-15]
         default: macos-15
+      verification:
+        description: Also compile the optional verification sheet
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +29,9 @@ jobs:
           ref: 1e8deb626ff2b2d270bd967a2a9e1c8f674b8c4c
           path: Coda
           persist-credentials: false
+      - name: Apply optional verification patch to disposable host
+        if: inputs.verification
+        run: git -C Coda apply "$GITHUB_WORKSPACE/compat/apple-verification.patch"
       - name: Exercise the shipped archive in CodaIOSCoreTests
         run: |
           set -euo pipefail

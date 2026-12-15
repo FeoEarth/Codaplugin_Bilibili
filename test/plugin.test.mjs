@@ -158,6 +158,49 @@ test('search challenge stops requests and offers one user-initiated official ses
   app.close()
 })
 
+test('only the server can accept a search proof, and it stays with the challenged session', async () => {
+  let attempts = 0, reads = 0, windows = 0
+  const app = load(async (url, o) => {
+    if (url.includes('/gaia-vgate/')) {
+      assert.equal(o.method, 'POST')
+      assert.equal(o.form.csrf, logged.bili_jct)
+      if (url.endsWith('/register')) {
+        assert.equal(o.form.v_voucher, 'voucher')
+        return ok(challenge)
+      }
+      assert.equal(o.form.token, challenge.token)
+      assert.equal(o.form.validate, proof.validate)
+      return ok({ is_valid: ++attempts === 1 ? 0 : 1 })
+    }
+    if (url.includes('/view')) {
+      assert.doesNotMatch(o.headers.Cookie, /gaia|voucher/)
+      return ok(video)
+    }
+    reads++
+    if (reads === 1) return ok({ v_voucher: 'voucher' }, -352)
+    assert.match(o.headers.Cookie, /x-bili-gaia-vtoken=ticket$/)
+    return ok({ result: [{ ...video, duration: 100 }] })
+  }, 'ios', { async openPage() {
+    windows++
+    return { async show() {}, async close() {}, async evaluate(_, args) {
+      assert.equal(args.search, true)
+      assert.deepEqual(Object.keys(args).sort(), ['challenge', 'gt', 'search', 'v4'])
+      return proof
+    } }
+  } })
+  await app.cap('auth').restoreSession(logged)
+  const run = term => app.cap('search').searchSongs(term, 1, 0)
+  await assert.rejects(run('歌'), { code: 'verification-required' })
+  await assert.rejects(run('B站验证'), /未通过/)
+  assert.equal(reads, 1)
+  await Promise.all([run('B站验证'), run('B站验证')])
+  assert.deepEqual([reads, attempts, windows], [2, 2, 2])
+  await run(bvid)
+  await app.cap('auth').logout()
+  await assert.rejects(run('B站验证'), /没有待处理/)
+  app.close()
+})
+
 test('rate limits are distinct from verification and honor Retry-After', async () => {
   let requests = 0
   const app = load(async url => {
