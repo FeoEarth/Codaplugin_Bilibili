@@ -1,36 +1,32 @@
-# Bilibili 1.0.1
+# Bilibili 1.1.0
 
-[手动下载](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.0.1/bilibili.codaplugin) · [订阅源](https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/index.json) · [宿主补丁](https://github.com/FeoEarth/Codaplugin_Bilibili/tree/v1.0.1/compat)
+[手动下载](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.1.0/bilibili.codaplugin) · [订阅源](https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/index.json) · [宿主补丁](https://github.com/FeoEarth/Codaplugin_Bilibili/tree/v1.1.0/compat)
 
-安装包 SHA-256 为 `c6743fcbaad43e6171828e4d1db63f23c285ff41861652ff70f42329086dc7f7`。插件未附作者签名。包、订阅索引和单插件更新描述可用 `sha256sum --check SHA256SUMS` 核对。
+安装包 SHA-256 为 `84d2f6cc220b4a4988eb7b22288a28d3fac29c9b48eb5c76b7182be59d9bf9e0`。插件未附作者签名。包、订阅索引和单插件更新描述可用 `sha256sum --check SHA256SUMS` 核对。
 
-## 图标更新
+## 推荐歌单封面和短信登录
 
-去掉粉色方底，换成与 Coda 其他音源一致的单色小电视。插件只声明 24 × 24 矢量路径，颜色由宿主控制。发布页的透明 PNG 仅供预览。
+- 「专属精选推荐」中的热歌关联投稿、热歌 MV 和音乐区推荐已带上各自的封面。更新后若仍看到旧色块，请刷新「推荐」页。
+- 在 Bilibili 账号页选「短信验证码」或「短信登录」。完成安全验证后回到 Coda 输入 6 位短信码。未注册的手机号登录成功后，B 站会自动创建账号。
+- 本版增加了极验域名和交互登录页面权限。Android 和 Windows 用户使用短信登录时，请允许这些权限。iOS 和 macOS 的原生短信表单限中国大陆手机号。原有扫码和网页登录入口保留。
 
-使用 Linux 上的 Compose Desktop 和 Skia 渲染安装包中的路径，检查了浅色、深色和 16 像素下的效果。Android 与 Windows 宿主的路径解析代码读出了相同的 45 条绘图指令。8 项离线测试和四端 JS 入口检查通过，未在四端真机界面逐一核对。
+## 1.1.0 实测记录
 
-本次更新没有改动播放或账号逻辑。与 1.0.0 相比，包内 JS 仅更新了源码链接中的版本号。
-
-## 1.0.0 真实接口与音频实测
-
-在 Linux 云环境运行打包后的 JS。网络使用真实 HTTPS 请求，原生解码使用 FFmpeg。以下结果只反映测试时的账号权限、网络和 CDN 调度。
+在 Linux 云环境运行打包后的插件。
 
 | 项目 | 结果 |
 | --- | --- |
-| 游客导入 | BV1q4FTeBEMj 读到 100 个分 P。AV 导入的第 2 个分 P 同样得到 `BV1q4FTeBEMj:28139390958`。b23.tv 短链接导入通过 |
-| 音质与整曲 | 同一分 P 切换约 41、79、169 kbps 三档 AAC。高码率文件 5,699,587 字节，解码出 269.769 秒非静音 PCM |
-| 有界 Range | Android 默认 User-Agent 无 Cookie 读取备用 CDN，另从字节 2,878,815 起取回后半段，比对原文件一致，解码 134.769 秒 |
-| 开放区间与请求头 | 一条备用地址支持指定终点，却对 `bytes=0-` 返回 403。增加尾段检查后，使用主 CDN 和固定 Referer、Origin、User-Agent，FFmpeg 直接跳到 152 秒，发出两次非零偏移请求，解码 8 秒 |
-| Android 读取器 | 以 JVM、OkHttp 4.12.0、宿主的 BoundedAudioRangeReader 和补丁的请求头函数分别读取真实主备 CDN，首段、中间分段和回读通过 |
-| 搜索与目录 | 音乐区、全站、联想、音乐推荐、热歌榜、UP 主搜索、21 条合集、13 条系列、相关音乐、MV 音轨及评论读取通过。UP 主完整投稿接口曾返回 412，此时仅显示公开搜索卡片内的预览 |
-| 收藏夹 | 公开示例读取 221 条收藏，按分 P 展开后返回 235 条可用曲目。开发期间用真实账号扫码确认、恢复会话、读取列表，新建私密临时夹、收藏、取消、删除并逐步回读确认。最终包以游客身份复测生成二维码和等待扫码 |
-| 歌词 | 无可靠歌词的真实样例返回空结果。带歌词标注与普通字幕的区分、时间戳保留通过离线测试。尚未找到带明确歌词标注的线上正例 |
+| 推荐歌单 | 真实接口返回 20 条音乐区投稿、20 条热门投稿和 3 张不同的封面。原图和带 Coda 尺寸参数的地址均返回 HTTP 200 和有效 JPEG。首页、探索、推荐歌单和榜单返回的对应封面一致 |
+| 短信安全验证 | 使用 B 站真实验证接口和极验组件，在 Chromium 中加载验证页，另用 Android 宿主网页脚本显示验证题面。关闭页面后未发码。未向真实手机号发送短信，短信送达及最终登录尚未实测 |
+| 登录与权限 | 11 项离线测试通过，覆盖号码绑定、重发限制、错误验证码、取消与会话确认。使用四端预加载脚本检查短信、扫码和网页登录入口。扫码生成和等待确认已在线复测 |
+| 游客播放 | 多 P 导入、三档 AAC、请求头和 Range 通过。FFmpeg 解码整曲 269.769 秒，直接跳到第 152 秒后解码 8 秒。音乐区和全站搜索、短链、合集、评论、公开收藏夹读取通过 |
+
+[首版播放和账号实测](https://github.com/FeoEarth/Codaplugin_Bilibili/blob/v1.0.0/VERIFICATION.md) · [1.0.1 图标更新](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/tag/v1.0.1)
 
 ## 宿主范围
 
 - 以 Coda 0.1.7 的 PluginSDK 和原版预加载脚本为基准。使用 JavaScriptCore 和 QuickJS 运行 iOS、macOS、Android、Windows 四份配置，验证插件注册和无效曲目标识处理。三份补丁在对应源码快照通过应用检查。
-- 未在四端 App 内验证原生解码、手势拖动、网页授权或长时间后台播放。SDK v1 无通用播放请求头字段，部分网络需要重编译带补丁的宿主。Android 使用已有的有界 Range 和重新取流扩展。其他宿主需自行重新调用取流接口，插件无法替换播放器已打开的过期连接。
+- 未在四端 App 内逐一验证推荐页显示、短信登录、原生解码、手势拖动、网页授权或长时间后台播放。SDK v1 无通用播放请求头字段，部分网络需要重编译带补丁的宿主。Android 使用已有的有界 Range 和重新取流扩展。其他宿主需自行重新调用取流接口，插件无法替换播放器已打开的过期连接。
 - 会员 FLAC、评论写入、重命名及授权过期后的重新登录未经线上验收。无独立音轨、受保护或仅有试看内容的稿件无法播放。SDK v1 暂无 MV 画面或动态封面调用入口。大收藏夹和系列可能超过宿主的单次调用时限。
 
 ## 复测

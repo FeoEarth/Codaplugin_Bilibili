@@ -2,19 +2,21 @@
   "coda": 1,
   "id": "bilibili",
   "name": "Bilibili",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "author": "FeoEarth",
   "description": {
-    "zh-Hans": "听哔哩哔哩音乐区、热歌、合集与多 P 视频，支持扫码登录和收藏夹同步。",
-    "zh-Hant": "聽嗶哩嗶哩音樂區、熱門歌曲、合集與多 P 影片，支援掃碼登入和收藏夾同步。",
-    "en": "Bilibili music, trending tracks, multi-part videos, QR login and favorites."
+    "zh-Hans": "听哔哩哔哩音乐区、热歌、合集与多 P 视频，支持短信登录、扫码登录和收藏夹同步。",
+    "zh-Hant": "聽嗶哩嗶哩音樂區、熱門歌曲、合集與多 P 影片，支援簡訊登入、掃碼登入和收藏夾同步。",
+    "en": "Bilibili music, charts, multi-part videos and favorites. Sign in by SMS or QR code."
   },
   "host": ">=0.1.7",
   "main": "index.js",
   "permissions": ["net", "ui.web"],
+  "android": { "interactiveLogin": true },
   "hosts": [
     "bilibili.com", "api.bilibili.com", "passport.bilibili.com", "www.bilibili.com", "s.search.bilibili.com",
     "b23.tv", "bili2233.cn", "*.hdslb.com", "*.biliimg.com",
+    "static.geetest.com", "api.geetest.com", "gcaptcha4.geetest.com", "static.geevisit.com", "gcaptcha4.geevisit.com",
     "*.bilivideo.com", "*.bilivideo.cn", "*.bilivideo.net", "*.akamaized.net"
   ],
   "repository": "https://github.com/FeoEarth/Codaplugin_Bilibili",
@@ -33,6 +35,6 @@
       "catalog@1", "mutations@1", "recommendations@1", "explore@1",
       "coda.home@1", "coda.charts@1", "coda.comments@1"
     ],
-    "enableNotice": "非官方插件。请遵守平台条款和版权限制。部分音频 CDN 需要宿主支持请求头。喜欢和收藏作用于整个视频，包括所有分 P。"
+    "enableNotice": "非官方插件。请遵守平台条款和版权限制。短信登录需要安全验证，未注册的手机号登录成功后会自动注册。部分音频 CDN 需要宿主支持请求头。喜欢和收藏作用于整个视频，包括所有分 P。"
   }]
 }

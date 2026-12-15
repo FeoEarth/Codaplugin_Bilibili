@@ -168,3 +168,100 @@ test('web authorization requests both parent-domain session and CSRF cookies', a
   assert.equal(result.credentials.userid, '24')
   app.close()
 })
+
+test('featured covers follow their own feeds, refresh and avoid extra video lookups', async () => {
+  let hits = 0
+  const cdn = 'https://i0.hdslb.com/bfs/'
+  const app = load(async url => {
+    if (url.includes('/spi')) return ok({})
+    if (url.includes('/all_period')) return ok({ list: { year: [{ ID: 1 }] } })
+    if (url.includes('/music_list')) {
+      hits++
+      return ok({ list: [{ creation_bvid: bvid, creation_first_cid: 42, creation_cover: 'http://i0.hdslb.com/bfs/song',
+        mv_bvid: bvid, mv_cover: 'https://bad.example/mv' }, { mv_bvid: bvid, mv_cover: '//i0.hdslb.com/bfs/mv' }] })
+    }
+    assert.ok(url.includes('/feed/rcmd'))
+    return ok({ archives: [{ ...video, cover: cdn + new URL(url).searchParams.get('display_id') }] })
+  })
+  const first = await app.cap('coda.home').getHomeFeed()
+  const cards = await app.cap('recommendations').getRecommendedCollections(3)
+  assert.deepEqual(first.collections, cards)
+  assert.deepEqual(Array.from(cards, p => p.coverUrl), ['song', 'mv', '1'].map(s => cdn + s))
+  assert.deepEqual((await app.cap('explore').getSectionItems('music', 0, 3)).items, cards)
+  assert.deepEqual(await app.cap('coda.charts').getToplists(), cards.slice(0, 2))
+  assert.equal((await app.cap('coda.home').getHomeFeed(true)).collections[2].coverUrl, cdn + '2')
+  assert.equal((await app.cap('catalog').getPlaylistDetail({ id: 'chart:hot' })).playlist.coverUrl, cdn + 'song')
+  assert.equal(hits, 1)
+  app.close()
+})
+
+const phone = { countryCode: '86', phone: '13900000000' }
+const challenge = { type: 'geetest', token: 'ticket', geetest: { gt: 'public', challenge: 'start' } }
+const proof = { challenge: 'checked', validate: 'answer', seccode: 'confirmed' }
+
+test('SMS binds one verification to the recipient, accepts a corrected code and confirms the account', async () => {
+  let sends = 0, attempts = 0
+  const app = load(async (url, opts) => {
+    if (url.endsWith('/nav')) {
+      assert.ok(opts.headers.Cookie.includes('SESSDATA=' + logged.SESSDATA))
+      return ok({ isLogin: true, mid: 24, uname: 'user' })
+    }
+    assert.ok(url.startsWith('https://passport.bilibili.com/x/passport-login/'))
+    assert.ok(!opts.cookies && !opts.headers.Cookie && opts.redirect === 'error')
+    if (url.endsWith('/captcha?source=main_web')) return ok(challenge)
+    assert.equal(opts.method, 'POST')
+    assert.ok(!url.includes('?') && opts.form.cid === '86' && opts.form.tel === phone.phone)
+    if (url.endsWith('/web/sms/send')) {
+      sends++
+      assert.equal(opts.form.token, challenge.token)
+      assert.equal(opts.form.validate, proof.validate)
+      return ok({ captcha_key: 'ticket2' })
+    }
+    assert.ok(url.endsWith('/web/login/sms'))
+    assert.equal(opts.form.captcha_key, 'ticket2')
+    attempts++
+    if (opts.form.code !== '123456') return Response.json({ code: -400, message: '短信验证码错误' })
+    const response = ok({ status: 0 })
+    for (const [name, value] of Object.entries(logged)) response.headers.append('Set-Cookie', name + '=' + value + '; Secure')
+    return response
+  }, 'ios', {
+    async openPage() {
+      return { async show() {}, async close() {}, async evaluate(_, args) {
+        assert.deepEqual(Object.keys(args).sort(), ['challenge', 'gt', 'v4'])
+        return proof
+      } }
+    }
+  })
+  const auth = app.cap('auth')
+  const submit = (fields = {}) => auth.smsLogin({ ...phone, code: '123456', ...fields })
+  await assert.rejects(auth.sendSmsCode({ ...phone, phone: '1' }), { code: 'invalid-argument' })
+  assert.equal((await auth.sendSmsCode(phone)).resendSeconds, 60)
+  await assert.rejects(auth.sendSmsCode(phone), { code: 'rate-limited' })
+  await assert.rejects(submit({ phone: '13800000000' }), { code: 'code-expired' })
+  await assert.rejects(submit({ code: '000001' }), { code: 'invalid-code' })
+  const result = await submit()
+  assert.deepEqual({ ...result.credentials }, logged)
+  await assert.rejects(submit(), { code: 'code-expired' })
+  assert.equal(sends, 1)
+  assert.equal(attempts, 2)
+  app.close()
+})
+
+test('cancelling a pending safety challenge prevents a late SMS send', async () => {
+  let requests = 0
+  const shown = Promise.withResolvers(), answer = Promise.withResolvers()
+  const app = load(async () => { requests++; return ok(challenge) }, 'android', {
+    async openPage() {
+      return { async show() {}, async close() {}, evaluate() { shown.resolve(); return answer.promise } }
+    }
+  })
+  const auth = app.cap('auth')
+  const sending = auth.sendSmsCode(phone)
+  await Promise.race([shown.promise, sending])
+  await auth.cancelLogin()
+  answer.resolve(proof)
+  await assert.rejects(sending, { code: 'cancelled' })
+  await assert.rejects(auth.smsLogin({ ...phone, code: '123456' }), { code: 'code-expired' })
+  assert.equal(requests, 1)
+  app.close()
+})

@@ -5,10 +5,10 @@
       "id": "bilibili",
       "name": "Bilibili",
       "author": "FeoEarth",
-      "description": "听哔哩哔哩音乐区、热歌、合集与多 P 视频，支持扫码登录和收藏夹同步。",
-      "version": "1.0.1",
-      "url": "https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/v1.0.1/bilibili.codaplugin",
-      "sha256": "c6743fcbaad43e6171828e4d1db63f23c285ff41861652ff70f42329086dc7f7"
+      "description": "听哔哩哔哩音乐区、热歌、合集与多 P 视频，支持短信登录、扫码登录和收藏夹同步。",
+      "version": "1.1.0",
+      "url": "https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/v1.1.0/bilibili.codaplugin",
+      "sha256": "84d2f6cc220b4a4988eb7b22288a28d3fac29c9b48eb5c76b7182be59d9bf9e0"
     }
   ]
 }

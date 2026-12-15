@@ -38,7 +38,11 @@ export function library(api: Client, chart: (id: string) => Promise<Song[]>) {
     return match || api.fail('not-found', '未找到当前账号的收藏夹')
   }
   async function playlistDetail(playlist: Playlist) {
-    if (playlist.id.startsWith('chart:')) return { playlist, songs: await chart(playlist.id) }
+    if (playlist.id.startsWith('chart:')) {
+      const items = await chart(playlist.id)
+      const coverUrl = image(playlist.coverUrl) || items.find(s => s.coverUrl)?.coverUrl
+      return { playlist: { ...playlist, coverUrl, trackCount: items.length }, songs: items }
+    }
     if (!playlist.id.startsWith('fav:')) {
       const result = await collectionDetail(api, playlist)
       return { playlist: { ...playlist, ...result.album, isOwned: false }, songs: result.songs }

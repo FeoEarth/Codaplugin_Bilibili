@@ -4,7 +4,8 @@
 
 - [Coda PluginSDK](https://github.com/Wow-CaiCai/Coda/tree/1e8deb626ff2b2d270bd967a2a9e1c8f674b8c4c/PluginSDK) 的 coda.d.ts 原样收录用于类型检查。版权归 Coda 贡献者所有，AGPL-3.0-or-later。SDK 注明接口参考 folia-major 的 Folium 2。
 - [Codaplugin_YTMusic](https://github.com/FeoEarth/Codaplugin_YTMusic/tree/f2d39c5c6866fb8dcd0e128cff8b618815ba7649)，FeoEarth 和贡献者，AGPL-3.0-or-later。沿用 TypeScript 配置、构建、分发和工作流设计，已改为 Bilibili 包。
-- TypeScript、esbuild 和 fflate 仅供开发及打包。插件无第三方运行时库。
+- TypeScript、esbuild 和 fflate 仅供开发及打包。插件包内没有第三方运行时库。
+- 短信登录按照[哔哩哔哩登录页](https://passport.bilibili.com/login)的流程，在隔离的登录窗口加载[极验](https://www.geetest.com/)官方验证组件。组件由服务商在线提供，未打入插件包。
 
 接口调研仅核对请求及数据含义。未复制下列实现或资源。
 

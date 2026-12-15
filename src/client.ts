@@ -3,7 +3,8 @@ import type { Coda, CodaResponse, FetchInit } from '../sdk/coda'
 export const SITE = 'https://www.bilibili.com/'
 export const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36'
 export const API = 'https://api.bilibili.com/x/'
-export const PASSPORT = 'https://passport.bilibili.com/x/passport-login/web/qrcode/'
+export const PASSPORT = 'https://passport.bilibili.com/x/passport-login/'
+export const QR = PASSPORT + 'web/qrcode/'
 export const SUGGEST = 'https://s.search.bilibili.com/main/suggest'
 export const web = { Referer: SITE, Origin: SITE.slice(0, -1) }
 export type Row = Record<string, any>
@@ -167,7 +168,7 @@ export class Client {
   private async request(path: string, params: Params, opts: Options): Promise<Row> {
     const api = !path.includes('://')
     const base = api ? API + path : path
-    if (!api && base !== SUGGEST && base !== PASSPORT + 'generate' && base !== PASSPORT + 'poll')
+    if (!api && base !== SUGGEST && base !== QR + 'generate' && base !== QR + 'poll')
       this.fail('permission-denied', '不支持的接口')
     const headers: Record<string, string> = { ...web, Accept: 'application/json' }
     if (api) {

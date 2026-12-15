@@ -15,6 +15,8 @@ function bridge(setup) {
     if (!ok) throw Error(JSON.stringify(json))
     if (id === 1) {
       if (Object.keys(registered).length !== setup.sources.bilibili.requires.length) throw Error('registration')
+      const auth = registered['auth@1'].members
+      if (!['sendSmsCode', 'smsLogin', 'cancelLogin', 'webLogin', 'createQr'].every(m => auth.includes(m))) throw Error('login')
       const args = [{ id: 'no-cid' }, 'standard']
       send('invoke', 2, 'bilibili', 'playback.audio@1', 'getAudioSource', quick ? args : JSON.stringify(args))
     }

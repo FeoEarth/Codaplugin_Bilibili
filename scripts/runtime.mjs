@@ -11,7 +11,8 @@ export function load(network, platform = 'android', ui = {}) {
   let source
   const close = context.module.exports.activate({
     device: { platform }, net: { fetch: network }, ui,
-    crypto: { md5: bytes => createHash('md5').update(bytes).digest('hex') },
+    crypto: { md5: bytes => createHash('md5').update(bytes).digest('hex'),
+      sha256: bytes => createHash('sha256').update(bytes).digest('hex') },
     sources: { register(s) { source = s }, error(code, message, details) { return Object.assign(new Error(message), { code, details }) } }
   })
   return { source, close, cap: name => source.capabilities[name + '@1'] }

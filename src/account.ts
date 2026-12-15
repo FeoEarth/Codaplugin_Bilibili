@@ -1,5 +1,6 @@
 import type { Capabilities, Coda, Profile } from '../sdk/coda'
-import { Client, PASSPORT, code, numberId, safeCookie, type Credentials } from './client'
+import { Client, QR, code, numberId, safeCookie, type Credentials } from './client'
+import { smsAuth } from './sms'
 import { image, text } from './tracks'
 
 function account(api: Client, pairs: Iterable<[string, string]>) {
@@ -15,6 +16,7 @@ export function auth(coda: Coda, replace: (session?: Credentials) => void) {
   let flow: Client | undefined
   let qrKey = ''
   function cancel() {
+    sms.cancel()
     flow?.dispose()
     flow = undefined
     qrKey = ''
@@ -53,11 +55,30 @@ export function auth(coda: Coda, replace: (session?: Credentials) => void) {
     }
   }
 
+  function passport(client: Client, cookies: string[], url: string) {
+    const pairs: [string, string][] = []
+    for (const pair of cookies) {
+      const i = pair.indexOf('=')
+      if (i > 0) pairs.push([pair.slice(0, i), pair.slice(i + 1).split(';')[0]])
+    }
+    // Some hosts coalesce Set-Cookie. Only accept the official callback's
+    // fields, never navigate to it or log the URL.
+    if (/^https:\/\/(?:passport|www)\.bilibili\.com\//i.test(url)) {
+      const params = new URLSearchParams(url.split('?')[1]?.split('#')[0] || '')
+      params.forEach((value, name) => {
+        if (!pairs.some(([k]) => k === name)) pairs.push([name, name === 'SESSDATA' ? encodeURIComponent(value) : value])
+      })
+    }
+    return confirm(client, account(client, pairs))
+  }
+  const sms = smsAuth(coda, begin, passport)
+
   const capability: NonNullable<Capabilities['auth@1']> = {
+    ...sms.methods,
     qrChannels: [{ id: 'bilibili', name: '哔哩哔哩', prompt: '用哔哩哔哩客户端扫码登录' }],
     async createQr() {
       const client = begin()
-      const { qrcode_key: key, url } = await client.get(PASSPORT + 'generate', {}, { ttl: 0 })
+      const { qrcode_key: key, url } = await client.get(QR + 'generate', {}, { ttl: 0 })
       if (!/^[\w-]{8,128}$/.test(key) || !/^https:\/\/(?:account|passport)\.bilibili\.com\//.test(url))
         client.fail('network', '登录二维码无效')
       client.check()
@@ -68,36 +89,21 @@ export function auth(coda: Coda, replace: (session?: Credentials) => void) {
       const client = flow
       if (!client || !key || key !== qrKey) return { status: 'expired' }
       return client.memo('poll', 0, async () => {
-        const pairs: [string, string][] = []
-        const data = await client.get(PASSPORT + 'poll', { qrcode_key: key }, {
-          ttl: 0, receive(res) {
-            for (const pair of res.headers.getSetCookie()) {
-              const i = pair.indexOf('=')
-              if (i > 0) pairs.push([pair.slice(0, i), pair.slice(i + 1).split(';')[0]])
-            }
-          }
+        let cookies: string[] = []
+        const data = await client.get(QR + 'poll', { qrcode_key: key }, {
+          ttl: 0, receive(res) { cookies = res.headers.getSetCookie() }
         })
         client.check()
         switch (data.code) {
           case 86101: return { status: 'waiting' as const }
           case 86090: return { status: 'scanned' as const }
           case 86038: cancel(); return { status: 'expired' as const }
-          case 0: {
-            // Some hosts coalesce Set-Cookie. Read only the official callback's
-            // fields, never navigate to it or log its URL.
-            if (/^https:\/\/(?:passport|www)\.bilibili\.com\//i.test(data.url)) {
-              const params = new URLSearchParams(data.url.split('?')[1]?.split('#')[0] || '')
-              params.forEach((value, name) => {
-                if (!pairs.some(([k]) => k === name)) pairs.push([name, name === 'SESSDATA' ? encodeURIComponent(value) : value])
-              })
-            }
-            return { status: 'confirmed' as const, ...await confirm(client, account(client, pairs)) }
-          }
+          case 0: return { status: 'confirmed' as const, ...await passport(client, cookies, data.url) }
           default: return { status: 'error' as const, message: '扫码登录失败，请刷新二维码' }
         }
       })
     },
-    async cancelQr(key) { if (key === qrKey) cancel() },
+    async cancelQr(key) { if (key && key === qrKey) cancel() },
     async cancelLogin() { cancel() },
     async restoreSession(input) {
       cancel()

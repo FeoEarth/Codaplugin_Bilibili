@@ -128,10 +128,21 @@ if (!process.argv.includes('--audio-only')) {
     assert.ok(page.items[0].id.startsWith('BV1dkUMzxEgW:'))
   })
   await check('suggestions', async () => assert.ok((await cap('search').suggestions('夜曲', 5)).length))
-  await check('music feed and charts', async () => {
+  await check('music feed, charts and featured covers', async () => {
     const r = await cap('coda.home').getHomeFeed()
     assert.ok(r.music.length && r.hot.length)
-    return [r.music.length, r.hot.length].join('/')
+    const cards = await cap('recommendations').getRecommendedCollections(3)
+    assert.deepEqual(cards, r.collections)
+    assert.equal(new Set(cards.map(p => p.coverUrl)).size, 3)
+    for (const card of cards) {
+      const url = new URL(card.coverUrl)
+      url.searchParams.set('param', '512y512') // Swift host's resizedImageURL
+      const res = await network(url.href, { userAgent: 'Coda', redirect: 'error', timeout: 15000 })
+      assert.equal(res.status, 200)
+      assert.match(res.headers.get('content-type'), /^image\//i)
+      assert.ok((await res.arrayBuffer()).byteLength > 512)
+    }
+    return [r.music.length, r.hot.length, cards.length].join('/')
   })
   await check('season, related, comments, lyrics', async () => {
     const song = (await cap('search').searchSongs('BV1Z9gT61EnM', 1, 0)).items[0]
