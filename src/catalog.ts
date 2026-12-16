@@ -2,6 +2,7 @@ import type { Album, Artist, Capabilities, Page, Playlist, Song } from '../sdk/c
 import { Client, code, list, numberId, SUGGEST, type Row } from './client'
 import { verifyCommand } from './verification'
 import { favoriteContents } from './favorites'
+import { creditKey } from './metadata'
 import { bv, identity, image, importVideo, mapLimited, parts, songs, text, track, view } from './tracks'
 
 export function slice<T>(rows: T[], offset: number, limit: number): Page<T> {
@@ -130,9 +131,10 @@ export function search(api: Client): NonNullable<Capabilities['search@1']> {
     // "title-artist" pair, independent of the host's requested window.
     const known = new Set<string>()
     if (kind === 'video') for (const row of full) {
-      if (!/《[^》]+》/.test(row.title) || row.videos !== 1) continue
+      if (!/[《「]/.test(row.title) || row.videos !== 1) continue
       const song = track(row)
-      if (song.data?.singer && !song.data.anthology) known.add(song.title + '\t' + song.data.singer)
+      const singer = song.data?.singer
+      if (typeof singer === 'string' && singer && !song.data?.anthology) known.add(creditKey(song.title, singer))
     }
     const rows = full.slice(start, start + limit)
     const total = Number(data.numResults) || 0

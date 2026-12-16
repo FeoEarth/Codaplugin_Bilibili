@@ -1,5 +1,5 @@
 import type { ForeignSong, Song } from '../sdk/coda'
-import { credit } from './metadata'
+import { credit, performers } from './metadata'
 import { Client, code, list, numberId, type Row, web } from './client'
 
 export const bv = (v: unknown) => /^BV[0-9a-zA-Z]{10}$/.test(String(v)) ? String(v) : ''
@@ -34,13 +34,19 @@ export function track(row: Row, part?: Row, known?: Set<string>): Song {
   const title = (multi && text(part?.part)) || parent || bvid
   const seconds = Number(part?.duration ?? row.duration) || 0
   const desc = [row.desc, row.description, row.intro].find(v => typeof v === 'string' && v.length) || ''
-  const { name, singer, tags, anthology } = credit(title, parent, multi, seconds, desc, known)
+  const staff = multi ? [] : list(row.staff).filter(p => /^(?:演唱|主唱|歌手|翻唱|vocals?)$/i.test(text(p.title)))
+  const { name, singer, tags, anthology } = credit(title, {
+    parent, multi, page: part?.page, duration: seconds, desc, known,
+    vocals: staff.map(p => text(p.name)).filter(Boolean).join(' / '), cover: staff.some(p => text(p.title) === '翻唱')
+  })
   const season = row.ugc_season
   const album = multi ? { id: 'parts:' + bvid, name: parent }
     : numberId(season?.id) && mid ? { id: 'season:' + mid + ':' + season.id, name: text(season.title) } : undefined
   return {
     id: bvid + ':' + cid, title: name,
-    artists: singer ? singer.split(/\s+[/&]\s+/).map(name => ({ name })) : [{ name: uploader ? 'UP主 · ' + uploader : '哔哩哔哩投稿', id: mid || undefined }],
+    // The host uses every artist in its lyric query. Keep an uncredited
+    // uploader in data even when the recording has no known singer.
+    artists: performers(singer).map(name => name === uploader && mid ? { name, id: mid } : { name }),
     album, durationMs: seconds ? Math.round(seconds * 1000) : undefined,
     coverUrl: image(part?.first_frame) || image(row.pic || row.cover),
     data: { bvid, cid, aid, mid, uploader, singer, versions: tags, anthology,
