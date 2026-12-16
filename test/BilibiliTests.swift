@@ -92,6 +92,35 @@ private final class StreamReader: AudioStreamSourceDelegate {
     }
     #endif
 
+    @Test(.timeLimit(.minutes(2))) func fragmentedAAC() async throws {
+        try await withHost { app in
+            let result = try await app.call("search@1", "searchSongs", "BV1914y1r7uk?p=9", 1, 0)
+            let song = try #require(result["items"]?.array?.first)
+            let media = try await app.call("playback.audio@1", "getAudioSource", song, "exhigh")
+            guard let url = ScriptAudioSource.stream(media), url.scheme == "data" else {
+                Issue.record("Expected an inline AAC stream")
+                return
+            }
+            let engine = AudioPlaybackEngine()
+            defer { engine.clear() }
+            engine.volume = 0
+            let started = await engine.load(url, autoplay: true, startTimeout: 20)
+            try #require(started)
+            for target in [0.0, 152.0, 36.0] {
+                if target > 0 { engine.seek(to: target) }
+                let goal = target == 0 ? 11.0 : target + 2
+                for _ in 0..<220 {
+                    if let error = engine.error { throw error }
+                    if let t = engine.currentPlaybackTime, (goal...(goal + 4)).contains(t), engine.state == .playing { break }
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                let position = try #require(engine.currentPlaybackTime)
+                try #require(engine.state == .playing)
+                try #require((goal...(goal + 4)).contains(position))
+            }
+        }
+    }
+
     @Test(.timeLimit(.minutes(2))) func playingAndSeeking() async throws {
         try await withHost { app in
             let result = try await app.call("search@1", "searchSongs", "BV1WKg3z5Ehi", 1, 0)

@@ -2,6 +2,7 @@ import type { AudioSource, Capabilities, ForeignSong, Quality, Song } from '../s
 import { Client, code, list, type Row, UA, web } from './client'
 import { identity } from './tracks'
 import { iphoneAudio } from './ios'
+import { appleLayout, maxInlineBytes, toADTS } from './adts'
 
 type Input = Song | ForeignSong
 type Stream = {
@@ -97,6 +98,34 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
     }, key)
   }
 
+  // Avoid holding several complete tracks at once. A cancelled host call may
+  // drop its JS promise without settling, so the reservation must expire.
+  let reservedUntil = 0
+  async function inline(url: string, size: number, durationMs: number, headers: Record<string, string>,
+    userAgent: string, stopAt: number) {
+    while (reservedUntil > Date.now() && Date.now() < stopAt) {
+      await new Promise(resolve => setTimeout(resolve, 80))
+      api.check()
+    }
+    const timeout = Math.min(12000, stopAt - Date.now())
+    if (timeout <= 0) return
+    const lease = Date.now() + timeout + 500
+    reservedUntil = lease
+    try {
+      const res = await api.fetch(url, { userAgent, timeout, headers: { ...headers, Range: 'bytes=0-' } }, true)
+      if (res.status !== 206 || res.headers.get('content-range') !== 'bytes 0-' + (size - 1) + '/' + size) return
+      const bytes = await res.bytes()
+      api.check()
+      if (bytes.length !== size || !audioInit(bytes, 'AAC')) return
+      const result = toADTS(bytes, durationMs)
+      if (!result) return
+      return { url: 'data:audio/aac;base64,' + api.coda.codec.base64.encode(result.audio),
+        format: 'aac', size: result.audio.length, durationMs: result.durationMs }
+    } finally {
+      if (reservedUntil === lease) reservedUntil = 0
+    }
+  }
+
   async function probe(url: string, stream: Stream, withHeaders: boolean, stopAt: number) {
     try {
       const headers: Record<string, string> = withHeaders ? web :
@@ -113,6 +142,10 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
       if (!Number.isSafeInteger(size) || size < 4096 || (stream.expectedSize && size !== stream.expectedSize)) return
       const bytes = await res.bytes()
       if (bytes.length !== 4096 || !audioInit(bytes, stream.codec)) return
+      if (apple && stream.codec === 'AAC' && size <= maxInlineBytes && appleLayout(bytes)) {
+        const local = await inline(url, size, stream.durationMs, headers, withHeaders ? UA : nativeUA, stopAt)
+        if (local) return { size, local }
+      }
       // Some CDNs serve bounded ranges but reject bytes=N- (even with a
       // Referer). Only the Android adapter opts into bounded player reads.
       if (!android) {
@@ -121,7 +154,7 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
         if (tail?.status !== 206 || tail.headers.get('content-range') !==
           'bytes ' + start + '-' + (size - 1) + '/' + size || (await tail.bytes()).length !== 1024) return
       }
-      return size
+      return { size }
     } catch (e) {
       if (code(e) !== 'network' && code(e) !== 'rate-limited') throw e
     }
@@ -133,16 +166,18 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
       .sort((a, b) => rank(b) - rank(a))
     for (const url of urls) {
       if (Date.now() > stopAt) return
-      const size = await probe(url, stream, withHeaders, stopAt)
+      const hit = await probe(url, stream, withHeaders, stopAt)
       api.check()
-      if (!withHeaders) preferred.set(host(url), size ? 1 : -1)
-      if (!size) continue
+      if (!withHeaders) preferred.set(host(url), hit ? 1 : -1)
+      if (!hit) continue
+      const { size, local } = hit
       const { durationMs, codec } = stream
       const bitrate = Math.round(size * 8000 / durationMs)
       const quality = codec === 'AAC' ? tier(bitrate) : 'lossless'
       const source: AudioSource & { boundedRanges?: boolean } = {
         url, durationMs, quality, bitrate, size, format: codec === 'AAC' ? 'm4a' : 'flac', title: title(codec, bitrate)
       }
+      if (local) return { ...source, ...local }
       // Opt in only on the Android host that understands boundedRanges.
       if (android) source.boundedRanges = true
       return source
@@ -209,6 +244,12 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
           // A successful browser-only probe cannot make that URL usable by stock macOS.
           if (!answer && !mac) answer = await choose(stream, stopAt, true, previous)
           if (!answer) continue
+          if (answer.url.startsWith('data:')) {
+            // Merge in-flight calls only. Never retain Base64 in the URL cache.
+            api.invalidate(key)
+            last.delete(key)
+            return answer
+          }
           if (android || mac) {
             last.delete(key)
             if (last.size >= 24) last.delete(last.keys().next().value!)

@@ -60,6 +60,24 @@ const native = { 'User-Agent': 'Coda Android' }
 const web = { 'User-Agent': 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Safari/537.36',
   Referer: 'https://www.bilibili.com/', Origin: 'https://www.bilibili.com' }
 
+await check('Apple AAC compatibility, complete guest recording', async () => {
+  const host = load(network, 'ios')
+  try {
+    const { items: [song] } = await host.cap('search').searchSongs('BV1914y1r7uk?p=9', 1, 0)
+    const times = []
+    for (const tier of ['exhigh', 'higher', 'standard']) {
+      const s = await host.cap('playback.audio').getAudioSource(song, tier)
+      const prefix = 'data:audio/aac;base64,'
+      assert.ok(s.url.startsWith(prefix))
+      const audio = Buffer.from(s.url.slice(prefix.length), 'base64')
+      assert.equal(audio.length, s.size)
+      const ms = await decode(audio)
+      assert.ok(ms > 189000 && Math.abs(ms - s.durationMs) < 500)
+      times.push(ms)
+    }
+    return times
+  } finally { host.close() }
+})
 let multi
 await check('BV, AV, multi-P', async () => {
   const result = await cap('search').searchSongs(base, 200, 0)
@@ -132,19 +150,24 @@ if (multi) {
   await check('open-ended ranges and direct FFmpeg seek', async () => {
     const host = load(network, 'macos')
     try {
-      const s = await host.cap('playback.audio').getAudioSource(multi, 'exhigh')
+      const resolve = () => host.cap('playback.audio').getAudioSource(multi, 'exhigh')
+      const s = await resolve()
       const second = Math.min(152, Math.floor(s.durationMs / 1500))
       const proxy = process.env.HTTPS_PROXY
       const cert = process.env.SSL_CERT_FILE
-      const ff = spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'debug', '-xerror',
+      const seek = url => spawnSync('ffmpeg', ['-nostdin', '-loglevel', 'debug', '-xerror',
         ...(proxy ? ['-http_proxy', proxy] : []), '-tls_verify', '1', ...(cert ? ['-ca_file', cert] : []),
-        '-user_agent', web['User-Agent'], '-headers', 'Referer: ' + web.Referer + '\r\nOrigin: ' + web.Origin + '\r\n',
-        '-ss', String(second), '-i', s.url, '-t', '8', '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'
+        '-user_agent', 'Coda/1 CFNetwork Darwin', '-headers', 'Accept-Encoding: identity\r\nIcy-MetaData: 1\r\n',
+        '-ss', String(second), '-i', url, '-t', '8', '-map', '0:a:0', '-ac', '1', '-ar', '16000', '-f', 's16le', 'pipe:1'
       ], { timeout: 45000, maxBuffer: 2000000 })
+      // Match the native Apple request and the host's re-resolution on CDN refusal.
+      let ff = seek(s.url)
+      const retried = ff.status !== 0 && ff.stderr.toString().includes('HTTP error 403')
+      if (retried) ff = seek((await resolve()).url)
       assert.equal(ff.status, 0)
       const ranges = ff.stderr.toString().match(/Range: bytes=[1-9]\d*-/g) || []
       assert.ok(ranges.length && ff.stdout.length >= 252800)
-      return { second, ranges: ranges.length, decodedBytes: ff.stdout.length }
+      return { second, retried, ranges: ranges.length, decodedBytes: ff.stdout.length }
     } finally { host.close() }
   })
 }

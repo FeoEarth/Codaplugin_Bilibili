@@ -83,6 +83,6 @@ jobs:
           # Keep system network diagnostics (which can contain signed URLs) out of the log.
           xcodebuild test-without-building "${args[@]}" > "$RUNNER_TEMP/test.log" 2>&1 || failed=1
           grep -E 'error:|failed|passed|started|Test Suite|BilibiliTests|Reason:|Library not loaded' "$RUNNER_TEMP/test.log" \
-            | grep -vE 'https?://|Base64 =|Cookie|SESSDATA' | cut -c 1-700 | tail -60 || true
+            | grep -vE 'data:audio|https?://|Base64 =|Cookie|SESSDATA' | cut -c 1-700 | tail -60 || true
           test "${failed:-0}" = 0
           grep -q 'BilibiliTests.*passed' "$RUNNER_TEMP/test.log"
