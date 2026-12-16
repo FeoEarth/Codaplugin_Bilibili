@@ -1,5 +1,6 @@
-import { Client, list, numberId, type Row } from './client'
-import { image } from './tracks'
+import type { Song } from '../sdk/coda'
+import { Client, code, list, numberId, type Row } from './client'
+import { bv, image, songs, track } from './tracks'
 
 export const favorites = { group: 'fav', ttl: 30000 }
 
@@ -11,14 +12,92 @@ export async function favoritePage(api: Client, id: string, pn = 1) {
   return data
 }
 
+function available(row: Row) {
+  return !row.attr && (row.type === 2 || row.type === 12)
+}
+
 // Preserve the user's custom cover. Some folders only expose a thumbnail
 // on their first available video. Do not use an expired item's placeholder.
 export function favoriteCover(info: Row, media?: unknown): string | undefined {
   const custom = image(info.cover)
   if (custom) return custom
   for (const row of list(media)) {
-    if (row.attr || (row.type !== 2 && row.type !== 12)) continue
+    if (!available(row)) continue
     const cover = image(row.cover) || image(row.pic)
     if (cover) return cover
   }
+}
+
+// The playback list includes all CIDs in batches of 100 videos. Its attr
+// describes the archive, unlike the availability flag on a v3 favorite.
+async function playbackList(api: Client, id: string, first: Row[]) {
+  const items = new Map<string, Song>()
+  const cursors = new Set<string>()
+  let oid = '0', otype = 2
+  for (;;) {
+    const data = await api.get('v2/medialist/resource/list', {
+      type: 3, biz_id: id, ps: 100, oid, otype, with_current: false, direction: false, desc: true, sort_field: 1
+    }, { ...favorites, ttl: 0 })
+    const rows = list(data.media_list)
+    if (typeof data.has_more !== 'boolean') return
+    for (const row of rows) {
+      const bvid = bv(row.bv_id || row.bvid)
+      if (!bvid || (row.type !== 2 && row.type !== 12)) continue
+      const pages = list(row.pages)
+      if (!pages.length || pages.length !== Number(row.page)) return
+      const video = { ...row, bvid, videos: pages.length, desc: row.intro }
+      for (const part of pages) {
+        const cid = numberId(part.id)
+        if (!cid) return
+        const key = bvid + ':' + cid
+        if (!items.has(key)) items.set(key, track(video, { ...part, cid, part: part.title }))
+      }
+    }
+    if (!data.has_more) break
+    const last = rows[rows.length - 1]
+    oid = numberId(last?.id)
+    otype = last?.type
+    const cursor = otype + ':' + oid
+    if (!oid || !numberId(otype) || cursors.has(cursor) || cursors.size >= 100) return
+    cursors.add(cursor)
+  }
+  // Do not replace an accessible folder with an empty or unrelated response.
+  for (const row of first) {
+    const cid = numberId(row.ugc?.first_cid || row.cid)
+    if (cid && !items.has(row.bvid + ':' + cid)) return
+  }
+  if (items.size) return [...items.values()]
+}
+
+function videos(data: Row): Row[] {
+  return list(data.medias).filter(available).map(r => ({ ...r, bvid: r.bvid || r.bv_id })).filter(r => bv(r.bvid))
+}
+
+// Cards and details must see the same snapshot, including skipped uploads,
+// repeated references and multi-part videos. Writes invalidate the entire group.
+export function favoriteContents(api: Client, id: string) {
+  return api.memo('fav:contents:' + id, favorites.ttl, async () => {
+    const first = await favoritePage(api, id)
+    const rows = videos(first)
+    let items: Song[] | undefined
+    if (first.has_more || rows.filter(r => r.page > 1).length > 1) {
+      try { items = await playbackList(api, id, rows) }
+      catch (e) {
+        api.check()
+        if (!['network', 'not-found', 'unavailable'].includes(code(e) || '')) throw e
+      }
+    }
+    if (!items) {
+      let page = first
+      for (let pn = 2; page.has_more; pn++) {
+        if (pn > 100) api.fail('unavailable', '收藏夹未能完整读取')
+        page = await favoritePage(api, id, pn)
+        rows.push(...videos(page))
+      }
+      items = await songs(api, rows, true)
+    }
+    api.check()
+    const coverUrl = favoriteCover(first.info, first.medias) || items.find(s => s.coverUrl)?.coverUrl
+    return { info: first.info, coverUrl, songs: items }
+  }, favorites.group)
 }

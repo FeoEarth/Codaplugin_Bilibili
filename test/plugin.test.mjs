@@ -307,30 +307,68 @@ test('search tabs share AV cards, preserve order and clean recording credits', a
   app.close()
 })
 
-test('favorite covers join by owner and id and reuse a first page for missing thumbnails', async () => {
+test('library, search and detail count the same valid parts and keep the right covers', async () => {
   const cdn = 'https://i0.hdslb.com/bfs/'
-  let pages = 0
-  const app = load(async url => {
+  const reads = []
+  const single = { type: 2, page: 1, bv_id: 'BV1WKg3z5Ehi', ugc: { first_cid: 5 }, cover: cdn + 'frame' }
+  const multi = { type: 2, page: 3, bvid, ugc: { first_cid: 42 } }
+  const expired = { type: 2, attr: 9, cover: cdn + 'expired' }
+  let liked = true
+  const app = load(async (url, opts) => {
     if (url.includes('/created/list-all')) return ok({ list: [1, 2, 3, 4].map(id => ({
       id, mid: 24, attr: id === 1 ? 0 : 2, title: String(id), media_count: id === 3 ? 0 : 2,
       cover: id === 4 ? cdn + 'custom' : ''
     })) })
-    if (url.includes('/collected/list')) return ok({ list: [] })
+    if (url.includes('/collected/list')) return ok({ list: [{ id: 5, mid: 30, media_count: 1 }] })
     if (url.includes('/created/list')) return ok({ list: [
       { id: 2, mid: 30, cover: cdn + 'wrong' }, { id: 1, mid: 24, cover: cdn + 'default' }
     ] })
-    assert.equal(new URL(url).searchParams.get('media_id'), '2')
-    pages++
-    return ok({ info: { id: 2, mid: 24 }, medias: [
-      { type: 2, attr: 1, cover: cdn + 'expired' }, { type: 2, cover: cdn + 'frame' }
-    ] })
+    if (url.includes('/web-interface/view')) return ok({ ...video, pages: [42,43,44].map((cid, i) => ({ page: i+1, cid })) })
+    if (url.includes('/resource/deal')) {
+      assert.equal(opts.form.del_media_ids, '1')
+      liked = false
+      return ok({})
+    }
+    const id = Number(new URL(url).searchParams.get('media_id'))
+    reads.push(id)
+    const medias = { 1: liked ? [multi, single] : [single], 2: [expired, single], 4: [expired], 5: [multi] }[id]
+    return ok({ info: { id, mid: id === 5 ? 30 : 24, attr: id === 1 ? 0 : 2 }, medias })
   })
   await app.cap('auth').restoreSession(logged)
-  const folders = await app.cap('library').getUserPlaylists()
-  assert.deepEqual(Array.from(folders, p => p.coverUrl), [cdn + 'default', cdn + 'frame', undefined, cdn + 'custom'])
+  const library = app.cap('library'), catalog = app.cap('catalog')
+  const folders = await library.getUserPlaylists()
+  assert.deepEqual(Array.from(folders, p => p.coverUrl), ['default', 'frame', null, 'custom', null].map(s => s ? cdn + s : undefined))
+  assert.deepEqual(Array.from(folders, p => p.trackCount), [4, 1, 0, 0, 3])
   assert.equal(folders[0].isLiked, true)
-  assert.equal(await app.cap('catalog').getPlaylistCover({ id: 'fav:2' }), cdn + 'frame')
-  assert.equal(pages, 1)
+  assert.equal((await library.getLikedSongs()).length, 4)
+  assert.equal(await catalog.getPlaylistCover({ id: 'fav:2' }), cdn + 'frame')
+  const card = (await app.cap('search').searchPlaylists('fid:1', 1, 0)).items[0]
+  const detail = await catalog.getPlaylistDetail(card)
+  assert.equal(card.trackCount, detail.songs.length)
+  assert.equal(detail.playlist.trackCount, 4)
+  assert.deepEqual(reads.sort(), [1, 2, 4, 5])
+  await app.cap('mutations').likeSong(detail.songs[1], false)
+  assert.equal((await library.getUserPlaylists())[0].trackCount, 1)
+  app.close()
+})
+
+test('favorite pagination drops partial batches and deduplicates BV + CID across pages', async () => {
+  const a = { type: 2, bvid, page: 1, ugc: { first_cid: 1 } }
+  const b = { ...a, bvid: 'BV1WKg3z5Ehi' }
+  let pages = 0
+  const app = load(async url => {
+    if (url.includes('/spi')) return ok({})
+    if (url.includes('/medialist/')) return ok({ has_more: true,
+      media_list: [{ ...a, id: 100, pages: [{ id: 1, page: 1 }] }] })
+    const first = new URL(url).searchParams.get('pn') === '1'
+    pages++
+    return ok({ info: { id: 8, media_count: 4 }, medias: first ? [a] : [a, b, { ...b, attr: 1 }], has_more: first })
+  })
+  const card = (await app.cap('search').searchPlaylists('fid:8', 1, 0)).items[0]
+  const detail = await app.cap('catalog').getPlaylistDetail(card)
+  assert.equal(card.trackCount, 2)
+  assert.equal(detail.songs.length, 2)
+  assert.equal(pages, 2)
   app.close()
 })
 
@@ -388,14 +426,20 @@ test('featured covers follow their own feeds, refresh and avoid extra video look
     if (url.includes('/music_list')) {
       hits++
       return ok({ list: [{ creation_bvid: bvid, creation_first_cid: 42, creation_cover: 'http://i0.hdslb.com/bfs/song',
-        mv_bvid: bvid, mv_cover: 'https://bad.example/mv' }, { mv_bvid: bvid, mv_cover: '//i0.hdslb.com/bfs/mv' }] })
+        mv_bvid: bvid, mv_aid: 123, mv_cover: 'https://bad.example/mv' }, { mv_bvid: bvid, mv_aid: 123, mv_cover: '//i0.hdslb.com/bfs/mv' }] })
     }
+    if (url.includes('/article/cards')) return ok({ av123: { ...video, videos: 1 } })
     assert.ok(url.includes('/feed/rcmd'))
-    return ok({ archives: [{ ...video, cover: cdn + new URL(url).searchParams.get('display_id') }] })
+    return ok({ archives: [{ ...video, videos: 1, cover: cdn + new URL(url).searchParams.get('display_id') }] })
   })
   const first = await app.cap('coda.home').getHomeFeed()
   const cards = await app.cap('recommendations').getRecommendedCollections(3)
   assert.deepEqual(first.collections, cards)
+  assert.deepEqual(Array.from(cards, p => p.trackCount), [1, 1, 1])
+  for (const card of cards) {
+    const detail = await app.cap('catalog').getPlaylistDetail(card)
+    assert.equal(card.trackCount, detail.songs.length)
+  }
   assert.deepEqual(Array.from(cards, p => p.coverUrl), ['song', 'mv', '1'].map(s => cdn + s))
   assert.deepEqual((await app.cap('explore').getSectionItems('music', 0, 3)).items, cards)
   assert.deepEqual(await app.cap('coda.charts').getToplists(), cards.slice(0, 2))

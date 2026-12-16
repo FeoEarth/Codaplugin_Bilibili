@@ -1,7 +1,7 @@
 import type { Album, Artist, Capabilities, Page, Playlist, Song } from '../sdk/coda'
 import { Client, code, list, numberId, SUGGEST, type Row } from './client'
 import { verifyCommand } from './verification'
-import { favoriteCover, favoritePage } from './favorites'
+import { favoriteContents } from './favorites'
 import { bv, identity, image, importVideo, mapLimited, parts, songs, text, track, view } from './tracks'
 
 export function slice<T>(rows: T[], offset: number, limit: number): Page<T> {
@@ -25,23 +25,36 @@ function collection(meta: Row, kind: 'season' | 'series', mid: string): Album {
 function collections(row: Row): Album[] {
   const mid = numberId(row.owner?.mid)
   const items: Album[] = []
-  const count = row.pages?.length || Number(row.videos)
+  const count = row.pages?.length ? new Set(list(row.pages).map(p => numberId(p.cid)).filter(Boolean)).size : Number(row.videos)
   if (count > 1 && bv(row.bvid)) items.push({
     id: 'parts:' + row.bvid, title: text(row.title), trackCount: count, coverUrl: image(row.pic), releaseType: '多 P'
   })
   if (numberId(row.ugc_season?.id)) {
     const album = collection(row.ugc_season, 'season', mid)
-    album.trackCount = row.ugc_season.ep_count
+    const episodes = seasonEpisodes(row.ugc_season, row.ugc_season.ep_count)
+    album.trackCount = episodes?.length ?? row.ugc_season.ep_count
     items.push(album)
   }
   return items
+}
+
+function seasonEpisodes(group: Row, total: unknown) {
+  const episodes = list(group.sections).flatMap(s => list(s.episodes))
+  if (episodes.length !== Number(total) || !episodes.every(e => bv(e.bvid) && numberId(e.cid))) return
+  return [...new Map(episodes.map(e => [e.bvid + ':' + e.cid, e])).values()]
+}
+
+function albumTracks(album: Album, songs: Song[]) {
+  return { album: { ...album, trackCount: songs.length }, songs }
 }
 
 export async function collectionDetail(api: Client, album: Album): Promise<{ album: Album; songs: Song[] }> {
   const [kind, mid, id] = album.id.split(':')
   if (kind === 'parts' && bv(mid)) {
     const row = await view(api, mid)
-    return { album: collections(row)[0] || album, songs: parts(row) }
+    const tracks = parts(row)
+    return albumTracks(collections(row).find(item => item.id === album.id) || album,
+      [...new Map(tracks.map(song => [song.id, song])).values()])
   }
   if (!['season', 'series'].includes(kind) || !numberId(mid) || !numberId(id))
     api.fail('not-found', '无效的合集或系列')
@@ -61,10 +74,8 @@ export async function collectionDetail(api: Client, album: Album): Promise<{ alb
       const first = await view(api, items[0].bvid)
       const group = first.ugc_season
       if (String(group?.id) === id) {
-        const episodes = list(group.sections).flatMap(s => list(s.episodes))
-        if (episodes.length === Number(page.page?.total) && episodes.every(e => bv(e.bvid) && numberId(e.cid))) {
-          return { album: detail, songs: episodes.map(e => trackEpisode(e, first.owner, detail)) }
-        }
+        const episodes = seasonEpisodes(group, page.page?.total)
+        if (episodes) return albumTracks(detail, episodes.map(e => trackEpisode(e, first.owner, detail)))
       }
     }
     rows.push(...items)
@@ -72,7 +83,7 @@ export async function collectionDetail(api: Client, album: Album): Promise<{ alb
     if (p >= 50) api.fail('unavailable', '合集过大，请分批导入')
   }
   const tracks = await songs(api, rows)
-  return { album: detail, songs: tracks.map(s => ({ ...s, album: { id: detail.id, name: detail.title } })) }
+  return albumTracks(detail, tracks.map(s => ({ ...s, album: { id: detail.id, name: detail.title } })))
 }
 
 function trackEpisode(e: Row, owner: Row, album: Album) {
@@ -88,7 +99,7 @@ const normalize = (s: string) => s.trim().replace(/\s+/g, ' ')
 
 // A search hit normally has an AV and a BV, but no CID. The same 20 cards
 // serve all result tabs. Never bind another video's first part to this BV.
-async function videoCards(api: Client, hits: Row[], keyword: string) {
+export async function videoCards(api: Client, hits: Row[], keyword?: string) {
   const keys = hits.filter(r => bv(r.bvid) && numberId(r.aid) && !numberId(r.cid)).map(r => 'av' + r.aid)
   if (!keys.length) return hits
   const cards = await api.get('article/cards', { ids: [...new Set(keys)].join(',') }, { ttl: 300000, search: keyword })
@@ -170,9 +181,10 @@ export function search(api: Client): NonNullable<Capabilities['search@1']> {
     async searchPlaylists(input, limit, offset) {
       const fav = favorite.exec(input.trim())
       if (fav) {
-        const { info, medias } = await favoritePage(api, fav[1])
-        return slice([{ id: 'fav:' + fav[1], title: text(info.title), coverUrl: favoriteCover(info, medias),
-          trackCount: info.media_count, creatorName: text(info.upper?.name) }], offset, limit)
+        if (offset || limit <= 0) return { items: [], total: 1, hasMore: false }
+        const { info, coverUrl, songs } = await favoriteContents(api, fav[1])
+        return slice([{ id: 'fav:' + fav[1], title: text(info.title), coverUrl,
+          trackCount: songs.length, creatorName: text(info.upper?.name) }], offset, limit)
       }
       const result = await albums(input, limit, offset)
       return { ...result, items: result.items.map(a => ({ ...a, isOwned: false })) }

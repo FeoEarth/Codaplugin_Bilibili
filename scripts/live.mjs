@@ -172,6 +172,9 @@ if (!process.argv.includes('--audio-only')) {
     assert.deepEqual(cards, r.collections)
     assert.equal(new Set(cards.map(p => p.coverUrl)).size, 3)
     for (const card of cards) {
+      const detail = await cap('catalog').getPlaylistDetail(card)
+      assert.equal(card.trackCount, detail.songs.length)
+      assert.equal(card.trackCount, detail.playlist.trackCount)
       const url = new URL(card.coverUrl)
       url.searchParams.set('param', '512y512') // Swift host's resizedImageURL
       const res = await network(url.href, { userAgent: 'Coda', redirect: 'error', timeout: 15000 })
@@ -179,12 +182,13 @@ if (!process.argv.includes('--audio-only')) {
       assert.match(res.headers.get('content-type'), /^image\//i)
       assert.ok((await res.arrayBuffer()).byteLength > 512)
     }
-    return [r.music.length, r.hot.length, cards.length].join('/')
+    return cards.map(p => p.trackCount).join('/')
   })
   await check('season, related, comments, lyrics', async () => {
     const song = (await cap('search').searchSongs('BV1Z9gT61EnM', 1, 0)).items[0]
     const group = await cap('catalog').getAlbumDetail(song.album)
     assert.ok(group.songs.length > 1)
+    assert.equal(group.album.trackCount, group.songs.length)
     const related = await cap('catalog').getSimilarSongs(song, 3)
     assert.ok(related.length)
     const comments = await cap('coda.comments').getComments(song, 'hot', 0, 5)
@@ -193,6 +197,7 @@ if (!process.argv.includes('--audio-only')) {
     return [group.songs.length, related.length, comments.comments.length, lyrics.lrc ? 'lyrics' : 'no lyrics'].join('/')
   })
   await check('public favorites', async () => {
+    calls.clear()
     const list = await cap('search').searchPlaylists('fid:44233921', 1, 0)
     const cover = await cap('catalog').getPlaylistCover({ id: 'fav:44233921', title: '' })
     assert.ok(cover && cover === list.items[0].coverUrl)
@@ -202,10 +207,15 @@ if (!process.argv.includes('--audio-only')) {
     assert.equal(res.status, 200)
     assert.match(res.headers.get('content-type'), /^image\//i)
     assert.ok((await res.arrayBuffer()).byteLength > 512)
+    const before = [...calls.values()].reduce((a, b) => a + b, 0)
     const detail = await cap('catalog').getPlaylistDetail(list.items[0])
+    assert.equal(before, [...calls.values()].reduce((a, b) => a + b, 0))
+    assert.equal(list.items[0].trackCount, detail.songs.length)
+    assert.equal(detail.playlist.trackCount, detail.songs.length)
+    assert.equal(new Set(detail.songs.map(song => song.id)).size, detail.songs.length)
     assert.equal(detail.playlist.coverUrl, cover)
     assert.ok(detail.songs.length && !detail.isOwned)
-    return detail.songs.length
+    return { card: list.items[0].trackCount, songs: detail.songs.length, requests: before }
   })
   await check('QR and first poll', async () => {
     const auth = cap('auth'), { key } = await auth.createQr()

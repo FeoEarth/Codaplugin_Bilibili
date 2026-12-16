@@ -1,7 +1,7 @@
 import type { Capabilities, Playlist, Song } from '../sdk/coda'
 import { Client, code, list, numberId, type Row } from './client'
 import { bv, image, songs, track, view } from './tracks'
-import { slice } from './catalog'
+import { slice, videoCards } from './catalog'
 
 const charts: Playlist[] = [
   { id: 'chart:hot', title: '哔哩哔哩热歌榜 · 关联投稿', type: 'chart' },
@@ -18,7 +18,7 @@ function uploads(hits: Row[]) {
 }
 
 function mvs(hits: Row[]) {
-  return hits.filter(h => bv(h.mv_bvid)).map(h => ({ bvid: h.mv_bvid, cover: h.mv_cover }))
+  return hits.filter(h => bv(h.mv_bvid)).map(h => ({ bvid: h.mv_bvid, aid: h.mv_aid, cover: h.mv_cover }))
 }
 
 export function discovery(api: Client) {
@@ -30,7 +30,7 @@ export function discovery(api: Client) {
     const hits = await api.get('copyright-music-publicity/toplist/music_list', { list_id: period.ID }, opts)
     return list(hits.list).sort((a, b) => a.rank - b.rank)
   }
-  let revision = 1
+  let revision = 1, nextPage = 1
   async function archives(page = revision) {
     const result = await api.get('web-interface/region/feed/rcmd',
       { from_region: 1003, display_id: page, request_cnt: 20, device: 'web', plat: 30 }, { group: 'feed' })
@@ -38,34 +38,33 @@ export function discovery(api: Client) {
   }
   async function chart(id: string): Promise<Song[]> {
     if (id === 'chart:music') return songs(api, await archives())
-    if (id === 'chart:mv') return songs(api, mvs(await popular()))
-    if (id === 'chart:hot') return uploads(await popular()).map(row => track(row))
+    if (id === 'chart:mv') return songs(api, await videoCards(api, mvs(await popular())))
+    if (id === 'chart:hot') {
+      const tracks = uploads(await popular()).map(row => track(row))
+      return [...new Map(tracks.map(song => [song.id, song])).values()]
+    }
     return api.fail('not-found', '榜单不存在')
   }
 
-  // The featured cards read the listing directly, without opening a playlist.
-  // Use the same response for the cards and rows, even during a refresh.
+  // Count the same resolved tracks the detail page returns. The charts
+  // share the ranking request and MV identifiers are resolved in one batch.
   async function overview(requested: Playlist[]) {
-    const [ranking, region] = await Promise.allSettled([
-      requested.some(p => p.type === 'chart') ? popular() : [],
-      requested.some(p => p.id === 'chart:music') ? archives() : []
-    ])
+    const lists = await Promise.allSettled(requested.map(p => chart(p.id)))
     api.check()
-    if (ranking.status === 'rejected' && (region.status === 'rejected' || !region.value.length)) throw ranking.reason
-    const hits = ranking.status === 'fulfilled' ? ranking.value : []
-    if (region.status === 'rejected' && !hits.length) throw region.reason
-    const hot = uploads(hits), feed = region.status === 'fulfilled' ? region.value : []
     const collections: Playlist[] = []
     const used = new Set<string>()
-    for (const card of requested) {
-      const rows: Row[] = card.id === 'chart:hot' ? hot : card.id === 'chart:music' ? feed : mvs(hits)
-      if (!rows.length) continue
-      const images = rows.map(r => image(r.cover) || image(r.pic)).filter((url): url is string => !!url)
+    let hot: Song[] = [], music: Song[] = []
+    for (const [i, result] of lists.entries()) {
+      if (result.status !== 'fulfilled' || !result.value.length) continue
+      const card = requested[i], tracks = result.value
+      if (card.id === 'chart:hot') hot = tracks
+      if (card.id === 'chart:music') music = tracks
+      const images = tracks.map(s => s.coverUrl).filter((url): url is string => !!url)
       // Coda reserves the first two daily covers for the daily and FM cards.
       const choices = card.id === 'chart:hot' && images.length > 2 ? images.slice(2) : images
       let coverUrl: string | undefined = choices.find(url => !used.has(url)) || images[0]
       if (!coverUrl) {
-        try { coverUrl = image((await view(api, rows[0].bvid)).pic) }
+        try { coverUrl = image((await view(api, tracks[0].id.split(':')[0])).pic) }
         catch (e) {
           api.check()
           if (code(e) !== 'not-found' && code(e) !== 'network') throw e
@@ -73,15 +72,17 @@ export function discovery(api: Client) {
       }
       if (!coverUrl) continue
       used.add(coverUrl)
-      collections.push({ ...card, coverUrl })
+      collections.push({ ...card, coverUrl, trackCount: tracks.length })
     }
-    return { collections, hot, feed }
+    const failed = lists.find(result => result.status === 'rejected')
+    if (!collections.length && !music.length && !hot.length && failed?.status === 'rejected') throw failed.reason
+    return { collections, hot, music }
   }
   const capabilities: Capabilities = {
     'recommendations@1': {
       dailyTitle: '热歌榜关联投稿', getDailySongs: () => chart('chart:hot'),
       getRecommendedSongs: () => chart('chart:music'),
-      async getPersonalFm() { return songs(api, await archives(++revision)) },
+      async getPersonalFm() { return songs(api, await archives(++nextPage)) },
       async getRecommendedCollections(limit) { return (await overview(charts.slice(0, limit))).collections }
     },
     'coda.home@1': {
@@ -90,14 +91,8 @@ export function discovery(api: Client) {
         { slot: 'hot', title: '热门音乐', layout: 'songs', optional: true },
         { slot: 'collections', title: '榜单与 MV', layout: 'playlists' }],
       async getHomeFeed(refresh) {
-        if (refresh) revision++
-        const { feed, hot, collections } = await overview(charts)
-        const music = await songs(api, feed).catch(error => {
-          api.check()
-          if (!hot.length) throw error
-          return []
-        })
-        return { music, hot: hot.map(row => track(row)), collections }
+        if (refresh) revision = ++nextPage
+        return overview(charts)
       }
     },
     'coda.charts@1': {

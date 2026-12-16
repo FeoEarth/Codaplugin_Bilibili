@@ -61,6 +61,13 @@ private final class StreamReader: AudioStreamSourceDelegate {
         try await withHost { app in
             let result = try await app.call("search@1", "searchPlaylists", "fid:44233921", 1, 0)
             let item = try #require(result["items"]?.array?.first)
+            let provider = try #require(MusicProvider(rawValue: "bilibili"))
+            let card = try #require(PluginModels.playlist(item, provider: provider))
+            let detail = try await app.call("catalog@1", "getPlaylistDetail", PluginModels.json(card))
+            let count = try #require(detail["songs"]?.array?.count)
+            #expect(count > 0)
+            #expect(card.trackCount == count)
+            #expect(detail["playlist"]?["trackCount"]?.int == count)
             let image = try #require(item["coverUrl"]?.string?.resizedImageURL(384))
             let (data, _) = try await URLSession.shared.data(from: image)
             #expect(UIImage(data: data) != nil)
