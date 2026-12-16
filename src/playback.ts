@@ -79,9 +79,12 @@ function audioInit(data: Uint8Array, codec: Stream['codec']) {
 export function playback(api: Client): NonNullable<Capabilities['playback.audio@1']> {
   const platform = String(api.coda.device.platform).toLowerCase()
   const android = platform === 'android'
+  const mac = platform === 'macos'
+  const apple = mac || platform === 'ios'
   const nativeUA = android ? 'Coda Android' : platform === 'windows' ? 'okhttp/5.1.0' : 'Coda/1 CFNetwork Darwin'
   const preferred = new Map<string, number>()
-  const last = new Map<string, string>()
+  const last = new Map<string, { host: string; until: number }>()
+  const host = (url: string) => url.split('/')[2]
 
   async function getStreams(song: Input, fresh = false) {
     const { bvid, cid } = identity(api, song)
@@ -94,14 +97,17 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
     }, key)
   }
 
-  async function probe(url: string, stream: Stream, withHeaders: boolean) {
+  async function probe(url: string, stream: Stream, withHeaders: boolean, stopAt: number) {
     try {
-      const read = (Range: string) => api.fetch(url, {
-        userAgent: withHeaders ? UA : nativeUA, timeout: 2700,
-        headers: { ...(withHeaders ? web : {}), Range }
-      }, true)
+      const headers: Record<string, string> = withHeaders ? web :
+        apple ? { Accept: '*/*', 'Icy-MetaData': '1', 'Accept-Encoding': 'identity' } : {}
+      const read = (Range: string) => {
+        const timeout = Math.min(2700, stopAt - Date.now())
+        if (timeout <= 0) return
+        return api.fetch(url, { userAgent: withHeaders ? UA : nativeUA, timeout, headers: { ...headers, Range } }, true)
+      }
       const res = await read('bytes=0-4095')
-      if (res.status !== 206) return
+      if (res?.status !== 206) return
       const range = /^bytes 0-4095\/(\d+)$/i.exec(res.headers.get('content-range') || '')
       const size = Number(range?.[1])
       if (!Number.isSafeInteger(size) || size < 4096 || (stream.expectedSize && size !== stream.expectedSize)) return
@@ -112,7 +118,7 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
       if (!android) {
         const start = size - 1024
         const tail = await read('bytes=' + start + '-')
-        if (tail.status !== 206 || tail.headers.get('content-range') !==
+        if (tail?.status !== 206 || tail.headers.get('content-range') !==
           'bytes ' + start + '-' + (size - 1) + '/' + size || (await tail.bytes()).length !== 1024) return
       }
       return size
@@ -122,12 +128,12 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
   }
 
   async function choose(stream: Stream, stopAt: number, withHeaders: boolean, previous?: string) {
-    const host = (s: string) => s.split('/')[2]
-    const rank = (s: string) => (preferred.get(host(s)) || 0) - (previous && host(previous) === host(s) ? 10 : 0)
-    const urls = stream.urls.filter(u => deadline(u) > Date.now() + safety).sort((a, b) => rank(b) - rank(a))
+    const rank = (s: string) => (preferred.get(host(s)) || 0) - (previous === host(s) ? 10 : 0)
+    const urls = stream.urls.filter(u => deadline(u) > Date.now() + safety && (!mac || host(u) !== previous))
+      .sort((a, b) => rank(b) - rank(a))
     for (const url of urls) {
       if (Date.now() > stopAt) return
-      const size = await probe(url, stream, withHeaders)
+      const size = await probe(url, stream, withHeaders, stopAt)
       api.check()
       if (!withHeaders) preferred.set(host(url), size ? 1 : -1)
       if (!size) continue
@@ -143,23 +149,31 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
     }
   }
 
-  async function nativeIOS(stream: Stream, rows: Stream[], bvid: string, cid: string, aid: unknown, stopAt: number) {
+  async function nativeApple(stream: Stream, rows: Stream[], bvid: string, cid: string, aid: unknown,
+    stopAt: number, previous?: string) {
     // A guest mobile reply cannot grant account-only FLAC. Try the authorized
     // original first, then the highest playable AAC at its actual quality.
     if (stream.codec === 'FLAC') {
-      const original = await choose(stream, stopAt, false)
+      const original = await choose(stream, stopAt, false, previous)
       if (original) return original
     }
-    const aac = stream.codec === 'AAC' ? stream : rows.filter(s => s.codec === 'AAC').pop()
-    if (!aac?.id || Date.now() >= stopAt) return
-    const mobile = await iphoneAudio(api, bvid, cid, aid, aac.durationMs)
-    const track = mobile.find(t => t.id === aac.id)
-    if (!track) return
-    // WBI is authoritative for access and quality. Match the exact media path
-    // too, so a stale aid or a different language track cannot win.
+    const candidates = rows.slice(0, rows.indexOf(stream) + 1).reverse().filter(s => s.codec === 'AAC')
+    if (!candidates.length || Date.now() >= stopAt) return
+    // Both Apple players open audio without the Bilibili web headers.
+    // Only accept an app URL for the exact representation authorized by WBI.
+    const mobile = candidates.some(s => s.id) ? await iphoneAudio(api, bvid, cid, aid, stream.durationMs) : []
     const path = (u: string) => u.slice(u.indexOf('/', 8)).split('?')[0]
-    const urls = track.urls.filter(valid).filter(u => aac.urls.some(w => path(w) === path(u)))
-    return choose({ ...aac, urls, expectedSize: track.size }, stopAt, false)
+    for (const aac of candidates) {
+      if (Date.now() >= stopAt) return
+      const track = mobile.find(t => t.id === aac.id)
+      if (track) {
+        const urls = track.urls.filter(valid).filter(u => aac.urls.some(w => path(w) === path(u)))
+        const source = await choose({ ...aac, urls, expectedSize: track.size }, stopAt, false, previous)
+        if (source) return source
+      }
+      const direct = await choose(aac, stopAt, false, previous)
+      if (direct) return direct
+    }
   }
 
   return {
@@ -175,23 +189,31 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
       if (retry) {
         api.invalidate(key)
         const failed = last.get(key)
-        if (failed) preferred.set(failed.split('/')[2], -1)
+        if (failed) preferred.set(failed.host, -1)
       }
-      return api.memo(key, 10000, async () => {
+      // Swift passes no failure flag. Coalesce concurrent calls on Mac, but
+      // a new resolution after opening the stream should try another CDN.
+      return api.memo(key, mac ? 0 : 10000, async () => {
         const stopAt = Date.now() + 16000
+        const recent = last.get(key)
         const index = tiers.indexOf(quality)
         for (let n = 0; n < 2 && Date.now() < stopAt; n++) {
+          // If there was only one CDN, permit it again after refreshing
+          // both sets of signed addresses on the second pass.
+          const previous = recent && (retry || mac && n === 0 && recent.until > Date.now()) ? recent.host : undefined
           const rows = await getStreams(song, retry || n > 0)
           const stream = rows.filter(s => index < 0 || tiers.indexOf(s.quality) <= index).pop() || rows[0]
-          const previous = retry ? last.get(key) : undefined
-          const ios = platform === 'ios'
-          let answer = ios ? await nativeIOS(stream, rows, bvid, cid, song.data?.aid, stopAt) : undefined
-          if (!answer && !(ios && stream.codec === 'FLAC')) answer = await choose(stream, stopAt, false, previous)
-          // Keep the existing fallback for hosts that can supply Web headers.
-          answer ??= await choose(stream, stopAt, true, previous)
+          let answer = apple
+            ? await nativeApple(stream, rows, bvid, cid, song.data?.aid, stopAt, previous)
+            : await choose(stream, stopAt, false, previous)
+          // A successful browser-only probe cannot make that URL usable by stock macOS.
+          if (!answer && !mac) answer = await choose(stream, stopAt, true, previous)
           if (!answer) continue
-          if (last.size >= 24) last.delete(last.keys().next().value!)
-          last.set(key, answer.url)
+          if (android || mac) {
+            last.delete(key)
+            if (last.size >= 24) last.delete(last.keys().next().value!)
+            last.set(key, { host: host(answer.url), until: Date.now() + 10000 })
+          }
           return answer
         }
         api.fail('no-stream', '主备音频地址均无法分段读取，请检查媒体域名权限或稍后重试')
