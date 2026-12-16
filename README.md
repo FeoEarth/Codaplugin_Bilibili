@@ -12,11 +12,11 @@
 https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/index.json
 ```
 
-iOS、macOS、Android 和 Windows 共用同一个插件包。也可以[下载 1.2.2 安装包](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.2.2/bilibili.codaplugin)手动导入。需要 Coda 插件宿主 0.1.7 或以上，并允许插件访问声明的 API 和媒体域名。
+iOS、macOS、Android 和 Windows 共用同一个插件包。也可以[下载 1.2.3 安装包](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.2.3/bilibili.codaplugin)手动导入。需要 Coda 插件宿主 0.1.7 或以上，并允许插件访问声明的 API 和媒体域名。
 
-**iOS 播放**　插件通过 B 站的 `grpc.biliapi.net` 获取同一条音轨的移动端地址，先检查能否起播和拖动，再交给原生播放器。这个接口不接收你的登录 Cookie。
+**iOS 和 macOS 播放**　插件通过 B 站的 `grpc.biliapi.net` 获取同一条音轨的移动端地址，先检查能否起播和拖动，再交给原生播放器。这个接口不接收你的登录 Cookie。
 
-如果移动端没有可用地址，插件会再试网页端的主备线路。部分网页线路需要播放器传递额外请求头。详见[实测记录](VERIFICATION.md)和[可选宿主补丁](compat/README.md)。
+如果移动端没有可用地址，插件会再试网页端的主备线路。Mac 在短时间内重新取址时会优先换用其他 CDN，跳过必须附带网页请求头的地址。详见[验证记录](VERIFICATION.md)和[可选宿主补丁](compat/README.md)。
 
 ## 登录
 
@@ -35,7 +35,7 @@ iOS、macOS、Android 和 Windows 共用同一个插件包。也可以[下载 1.
 - 「喜欢」对应默认收藏夹。没有自定义封面时优先使用收藏里有效视频的缩略图，空收藏夹仍显示默认图。
 - 升级后请刷新一次音乐库。封面显示歌单里的实际曲目数，多 P 投稿的每个有效分 P 各算一首，重复曲目只算一次。这个数字可能和 B 站显示的收藏条目数不同。
 - 首页提供音乐区推荐和热歌榜。登录后以当前账号请求推荐。MV 收听独立音轨，评论属于原视频。
-- 歌名会去掉画质、宣传语等信息。多 P 按分 P 标题识别，翻唱、现场、伴奏等版本会保留标记。没有可靠演唱者时会注明 UP 主。缺少可信的时间轴时，Coda 可用整理后的歌名、歌手和时长向已启用的其他音源查找歌词。
+- 歌名会去掉画质、宣传语等信息。多 P 按分 P 标题识别，翻唱、现场、伴奏等版本会保留标记。只有能识别出演唱者时才填写歌手。UP 主信息单独保存，不会自动拼进歌词搜索词。缺少可信的时间轴时，Coda 可用整理后的歌名、歌手和时长向已启用的其他音源查找歌词。
 
 ## 搜索遇到验证
 

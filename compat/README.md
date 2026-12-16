@@ -16,7 +16,7 @@ SDK v1 只把音频 URL 交给播放器。插件会用 4 KiB 的 Range 请求检
 
 在本插件仓库选择对应平台的命令。先检查版本，再用 `--apply` 修改本地宿主工作树。
 
-iOS 请先更新插件到 1.2.1。移动端 DASH 地址可直接交给原版 Coda 播放。如果只能取得要求额外请求头的网页地址，Apple 宿主维护者可应用 [apple.patch](apple.patch)，然后用 Xcode 重新构建 Coda。
+iOS 从 1.2.1 起、macOS 从 1.2.3 起优先使用移动端 DASH 地址。macOS 会跳过仅在附带网页请求头时才能访问的地址。若 iOS 只能取得需要额外请求头的网页地址，宿主维护者可应用 [apple.patch](apple.patch)，然后用 Xcode 重新构建 Coda。
 
 ```sh
 node compat/apply.mjs apple /path/to/Coda
