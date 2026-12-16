@@ -16,7 +16,7 @@ SDK v1 只把音频 URL 交给播放器。插件会用 4 KiB 的 Range 请求检
 
 在本插件仓库选择对应平台的命令。先检查版本，再用 `--apply` 修改本地宿主工作树。
 
-iOS 和 macOS 请使用主分支的 [apple.patch](apple.patch)。应用后需用 Xcode 重新构建 Coda。已安装插件 1.2.0 的用户无需更换插件。
+iOS 请先更新插件到 1.2.1。移动端 DASH 地址可直接交给原版 Coda 播放。如果只能取得要求额外请求头的网页地址，Apple 宿主维护者可应用 [apple.patch](apple.patch)，然后用 Xcode 重新构建 Coda。
 
 ```sh
 node compat/apply.mjs apple /path/to/Coda
