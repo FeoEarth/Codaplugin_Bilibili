@@ -1,5 +1,6 @@
 import type { WebPage } from '../sdk/coda'
 import { type Client, code, safeCookie, UA } from './client'
+import { details, diagnosticText, type Diagnostics } from './access'
 import { verify } from './captcha'
 
 export const verifyCommand = 'B站验证'
@@ -12,12 +13,17 @@ export class SearchVerification {
   private term = ''
   private ticket = ''
   private reason = ''
+  private diagnostics: Diagnostics = { stage: 'search' }
   private page?: WebPage
   private pass?: { value: string; expires: number }
   private opening?: Promise<string>
   constructor(private api: Client) {}
 
-  get pending() { return this.until > Date.now() || !!this.page }
+  get supported() {
+    const ui = this.api.coda.ui
+    return typeof ui?.openPage === 'function' || (this.apple && typeof ui?.openWebSession === 'function')
+  }
+  get pending() { return !!this.ticket && (this.until > Date.now() || !!this.page) }
   get token() { return this.pass && this.pass.expires > Date.now() ? this.pass.value : '' }
   private get apple() { return ['ios', 'macos'].includes(this.api.coda.device.platform) }
   close() {
@@ -26,35 +32,35 @@ export class SearchVerification {
     this.pass = undefined
     this.cancelPage()
   }
-  cancelPage() {
+  private cancelPage() {
     void this.page?.close().catch(() => {})
     this.page = undefined
   }
   guard() {
-    if (this.pending) this.api.fail('verification-required', this.reason)
+    if (this.until > Date.now() || this.page)
+      throw this.api.coda.sources.error('verification-required', this.reason, details(this.diagnostics))
+    this.ticket = this.term = ''
   }
-  require(term: string, status: number, ticket: string): never {
+  require(term: string, diagnostics: Diagnostics, ticket: string): never {
     this.guard()
     this.pass = undefined
     this.until = Date.now() + 120000
     this.term = term
     this.ticket = ticket
-    this.reason = 'B站要求人机验证。请搜索「' + verifyCommand + '」' +
-      (this.apple && ticket ? '，或在 Bilibili 网页登录时答题' : '打开官方验证页')
-    this.api.coda.ui?.toast?.(this.reason)
-    this.api.fail('verification-required', this.reason, status)
+    this.diagnostics = diagnostics
+    this.reason = '搜索需要人机验证。输入「' + verifyCommand + '」可检查宿主能否显示本次验证页' + diagnosticText(diagnostics)
+    try { this.api.coda.ui?.toast?.(this.reason) } catch { /* No UI in background calls. */ }
+    throw this.api.coda.sources.error('verification-required', this.reason, details(diagnostics))
+  }
+  private unsupported(): never {
+    this.term = this.ticket = ''
+    this.reason = '当前宿主不允许在搜索中打开验证页，请稍后再试' + diagnosticText(this.diagnostics)
+    try { this.api.coda.ui?.toast?.(this.reason) } catch { /* Host UI unavailable. */ }
+    throw this.api.coda.sources.error('verification-required', this.reason, details(this.diagnostics))
   }
   open() {
     if (!this.opening) this.opening = this.present().finally(() => { this.opening = undefined })
     return this.opening
-  }
-  // The stock Apple host can present an interactive page on its sign-in
-  // sheet. Use the same client (guest or signed in) that received the ticket.
-  async beforeWebLogin() {
-    if (!this.apple || !this.pending || !this.ticket || !this.api.coda.ui?.openPage) return
-    if (this.opening) this.api.fail('rate-limited', '请先完成搜索验证')
-    if (!await this.solve()) return
-    this.api.coda.ui.toast?.('搜索验证已通过。可以继续登录，或关闭登录页重新搜索')
   }
   private async solve() {
     const api = this.api, ticket = this.ticket
@@ -71,7 +77,7 @@ export class SearchVerification {
         api.fail('verification-required', '验证未通过，请重试')
       this.pass = { value: proof.token, expires: Date.now() + 110000 }
       this.until = 0
-      this.ticket = ''
+      this.term = this.ticket = ''
       return true
     } catch (e) {
       api.check()
@@ -89,27 +95,23 @@ export class SearchVerification {
     if (this.ticket && typeof ui?.openPage === 'function' && await this.solve()) return term
     const keyword = term.replace(/^(?:音乐|全站|music|all)[:：]\s*/i, '')
     const url = 'https://search.bilibili.com/all?keyword=' + encodeURIComponent(keyword)
-    if (!this.apple || !ui?.openWebSession) {
-      // Android and Windows allow embedded sessions only inside auth@1.
-      if (!ui?.openExternal) api.fail('verification-required', '请在哔哩哔哩官网验证后重新搜索')
-      await ui.openExternal(url)
-      api.check()
-      const message = '请在官网完成验证后重新搜索。浏览器登录状态不会同步到 Coda'
-      ui.toast?.(message)
-      this.until = 0
-      api.fail('verification-required', message)
-    }
+    if (!this.apple || !ui?.openWebSession) this.unsupported()
     const result = await ui.openWebSession({
       title: '哔哩哔哩人机验证', url, userAgent: UA,
-      cookies: api.deviceCookies(), finish: { cookie: cookieName, button: '重试搜索' }
+      cookies: api.deviceCookies(), finish: { cookie: cookieName, button: '完成验证' }
+    }).catch(e => {
+      api.check()
+      if (['unavailable', 'permission-denied', 'unsupported'].includes(code(e) || '')) this.unsupported()
+      throw e
     })
     api.check()
     if (!/^https:\/\/search\.bilibili\.com\//i.test(result.url))
       api.fail('verification-required', '请在哔哩哔哩搜索页完成验证')
     const token = result.cookies.find(c => c.name === cookieName &&
       /^\.?(?:search\.)?bilibili\.com$/i.test(c.domain) && safeCookie(c.value))
-    if (token) this.pass = { value: token.value, expires: Date.now() + 110000 }
-    this.ticket = ''
+    if (!token) return api.fail('verification-required', '未取得本次搜索的验证结果，请稍后再试')
+    this.pass = { value: token.value, expires: Date.now() + 110000 }
+    this.term = this.ticket = ''
     this.until = 0
     return term
   }

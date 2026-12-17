@@ -108,13 +108,13 @@ export function lyrics(api: Client): NonNullable<Capabilities['lyrics@1']> {
     const au = /(?:bilibili\.com\/audio\/|\b)au([1-9]\d{0,12})\b/i.exec(video.desc)?.[1]
     if (au) {
       try {
-        const result = await api.fetch('https://www.bilibili.com/audio/music-service-c/web/song/info?sid=' + au, { headers: web })
-        const info = result.ok ? (await result.json())?.data : undefined
+        const result = await api.fetch('https://www.bilibili.com/audio/music-service-c/web/song/info?sid=' + au, { headers: web }, false, 'lyrics')
+        const info = await api.read('lyrics', result)
         if (String(info?.cid) === cid && String(info.aid) === String(video.aid) && Math.abs(info.duration - duration) <= 2) {
           const official = lrc(await lyricFile(api, fileURL(info.lyric)), duration)
           if (official) return { lrc: official }
         }
-      } catch (e) { if (!(e instanceof SyntaxError) && code(e) !== 'network') throw e }
+      } catch (e) { if (!['network', 'unavailable', 'not-found'].includes(code(e) || '')) throw e }
     }
     const data = await api.get('player/wbi/v2', { bvid, cid }, { sign: true, ttl: 300000 })
     if (String(data.cid) !== cid || data.bvid !== bvid || data.need_login_subtitle) return {}

@@ -54,11 +54,11 @@ export function track(row: Row, part?: Row, known?: Set<string>): Song {
   }
 }
 
-type Lookup = { search?: string; favorite?: 'video' | 'collection' }
-export async function view(api: Client, id: string, { search, favorite }: Lookup = {}) {
+type Lookup = { favorite?: 'video' | 'collection' }
+export async function view(api: Client, id: string, { favorite }: Lookup = {}) {
   const bvid = bv(id), aid = numberId(id)
   if (!bvid && !aid) api.fail('not-found', '无效的视频编号')
-  const row = await api.get('web-interface/view', bvid ? { bvid } : { aid }, { ttl: 600000, search, favorite })
+  const row = await api.get('web-interface/view', bvid ? { bvid } : { aid }, { ttl: 600000, favorite })
   if (!bv(row.bvid) || (bvid && bvid !== row.bvid) || (aid && aid !== String(row.aid)))
     api.fail('not-found', '视频已失效或无法访问')
   return row
@@ -89,7 +89,7 @@ export async function mapLimited<T, R>(items: T[], run: (v: T) => Promise<R>, co
 
 // Search cards often have only a BV. Never persist an unstable “P1” alias.
 // Keep first-page duration separate from an anthology's aggregate duration.
-export async function songs(api: Client, rows: Row[], options: Lookup & { expand?: boolean; known?: Set<string> } = {}): Promise<Song[]> {
+export async function songs(api: Client, rows: Row[], options: Lookup & { search?: boolean; expand?: boolean; known?: Set<string> } = {}): Promise<Song[]> {
   const { search, favorite, expand, known } = options
   // A partial card response must not turn into a burst of 20 lookups.
   let missing = 0
@@ -99,7 +99,7 @@ export async function songs(api: Client, rows: Row[], options: Lookup & { expand
     const multi = Number(row.videos || row.page || 1) > 1
     if (cid && !multi && (row.videos || row.page || row.duration <= 1200)) return [track(row, undefined, known)]
     try {
-      const resolved = parts(await view(api, row.bvid, { search, favorite }))
+      const resolved = parts(await view(api, row.bvid, { favorite }))
       return expand ? resolved : resolved.slice(0, 1)
     } catch (e) {
       if (code(e) === 'not-found') return []
@@ -115,7 +115,7 @@ export async function importVideo(api: Client, input: string) {
   if (short) {
     const url = 'https://' + short[1].toLowerCase() + '/' + short[2]
     raw = await api.memo(url, 300000, async () => {
-      const res = await api.fetch(url, { redirect: 'manual', headers: web })
+      const res = await api.fetch(url, { redirect: 'manual', headers: web }, false, 'shortLink')
       return res.headers.get('location') || ''
     })
     if (!/^https?:\/\/(?:(?:www|m)\.)?bilibili\.com\/video\//i.test(raw))

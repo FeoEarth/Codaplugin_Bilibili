@@ -1,19 +1,17 @@
-# Bilibili 1.2.4 验证记录
+# Bilibili 1.2.5 验证记录
 
-[通用安装包](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.2.4/bilibili.codaplugin) · [插件源](https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/index.json) · [上一版记录](https://github.com/FeoEarth/Codaplugin_Bilibili/blob/v1.2.3/VERIFICATION.md)
+[通用安装包](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.2.5/bilibili.codaplugin) · [插件源](https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/index.json) · [1.2.4 播放器测试记录](https://github.com/FeoEarth/Codaplugin_Bilibili/blob/v1.2.4/VERIFICATION.md)
 
-使用游客身份打开 [《都是你》第 9 P](https://www.bilibili.com/video/BV1914y1r7uk?p=9)。[原版 Coda 0.1.7 和插件 1.2.3](https://github.com/FeoEarth/Codaplugin_Bilibili/actions/runs/49838413814) 播放这首歌时，超高和高音质在 4.992 秒结束，标准音质在 2.496 秒结束。
+## 网络与账号
 
-## 原版播放器验证
+运行 `npm run stage-release`，TypeScript 检查和 27 项离线测试通过。用模拟响应检查了登录失效、请求校验失败、限流、明确验证、未知风控及宿主拒绝显示验证页。重点检查了出错后的下一次操作，包括打开收藏夹、切换账号、继续搜索和重复提交收藏。
 
-[在 iOS 26.2 模拟器测试 ADTS](https://github.com/FeoEarth/Codaplugin_Bilibili/actions/runs/49873005440) 时，超高音质自然播放到 190.25 秒结束。三档都在播放 11 秒后跳到 152 秒，再跳回 36 秒。两次跳转后各播放约 6 秒，实际输出的音频与整曲对应位置吻合。[macOS 对照测试](https://github.com/FeoEarth/Codaplugin_Bilibili/actions/runs/49870993522) 中，ADTS 超高音质能起播并向前跳转，普通 M4A 的 Data URL 拖动后未恢复播放。
+## 游客实测
 
-以上播放器测试使用实验插件。未使用 iPhone 真机，未完成 macOS 整曲复测。
+用 Node.js 加载打包后的插件，运行 `node --use-env-proxy scripts/live.mjs`。音乐区和全站搜索各返回 20 首。短链接、搜索建议、推荐、榜单、合集、相关音乐和评论可读取。歌词样本没有可用歌词。公开收藏夹 44233921 的卡片和详情都显示 235 首。二维码生成后首次轮询为等待扫码。
 
-## 发布包
+通过真实 CDN 请求检查了三档音质、请求头、非零起点的 Range 读取和拖动。FFmpeg 完整解码了《都是你》第 9 P 的三档 AAC 音频，时长均约 190 秒。
 
-1.2.4 根据音轨结构选择播放方式。用 Node.js 加载发布包，分别传入 iOS 和 macOS 平台标识，实取上述分 P 的三档音轨。插件生成的 Data URL 与模拟器实验所用代码的输出逐字节一致。FFmpeg 对照原始 DASH 音轨和转换后的音频，三档的 AAC 负载和解码 PCM 哈希均一致。
+## 覆盖范围
 
-另测 BV1WKg3z5Ehi 和 BV1q4FTeBEMj 第 2 P，两个 Apple 平台均返回直连地址。Android 和 Windows 配置下《都是你》也保持直连。未在这些设备上重新安装发布包。
-
-本地通过 TypeScript 检查和 18 项离线测试。下载发布页的安装包、两个 JSON 文件及 SHA256SUMS 后，可用 `shasum -a 256 -c SHA256SUMS` 核对。
+QuickJS 加载 Android 和 Windows 宿主脚本，JavaScriptCore 加载 iOS 和 macOS 宿主脚本，均通过插件注册与调用检查。未在四端真机安装本版。未用私人账号扫码确认、发送短信、修改收藏或触发真实人机验证。

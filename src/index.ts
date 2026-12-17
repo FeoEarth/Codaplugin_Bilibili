@@ -24,7 +24,7 @@ function music(client: Client): Capabilities {
 
 export const activate: Activate = coda => {
   let client = new Client(coda)
-  const account = auth(coda, () => client, session => {
+  const account = auth(coda, session => {
     client.dispose()
     client = new Client(coda, session)
     source.capabilities = { 'auth@1': account.capability, ...music(client) }

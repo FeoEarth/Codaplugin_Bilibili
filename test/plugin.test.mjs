@@ -655,3 +655,110 @@ test('incomplete favorite lists and server errors do not become empty libraries 
     } finally { app.close() }
   }
 })
+
+test('UP, search, login, and recommendations isolate denials and never treat a missing challenge as a verification page', async () => {
+  const failures = [
+    ['artist', '/arc/search', 200, -352, {}, 'risk-control', app => app.cap('catalog').getArtistTracks({ id: '123', name: 'private_name' }, 5, 0)],
+    ['search', '/search/type', 200, -401, {}, 'risk-control', app => app.cap('search').searchSongs('private_query', 1, 0)],
+    ['search', '/search/type', 412, -352, { need_verify: true }, 'verification-required', app => app.cap('search').searchSongs('private_query', 1, 0)],
+    ['smsCaptcha', '/captcha', 403, -400, {}, 'risk-control', app => app.cap('auth').sendSmsCode(phone)],
+    ['smsCaptcha', '/captcha', 418, -412, {}, 'risk-control', app => app.cap('auth').sendSmsCode(phone)],
+    ['qr', '/qrcode/generate', 412, -105, {}, 'verification-required', app => app.cap('auth').createQr()],
+    ['recommendations', '/rcmd', 412, -352, { v_voucher: 'private_voucher' }, 'verification-required', app => app.cap('recommendations').getRecommendedSongs()],
+    ['recommendations', '/rcmd', 200, -111, {}, 'csrf-failed', app => app.cap('recommendations').getRecommendedSongs()],
+    ['recommendations', '/rcmd', 200, -101, {}, 'auth-required', app => app.cap('recommendations').getRecommendedSongs()],
+    ['audio', '/playurl', 429, -509, {}, 'rate-limited', app => app.cap('playback.audio').getAudioSource(song, 'higher')],
+    ['lyrics', '/player/wbi/v2', 200, -352, {}, 'risk-control', app => app.cap('lyrics').getLyrics(song)],
+    ['comments', '/reply/action', 200, -111, {}, 'csrf-failed', app => app.cap('coda.comments').likeComment(song, '11', true)]
+  ]
+  for (const [stage, path, http, biliCode, data, expected, call] of failures) {
+    let attempts = 0, opened = 0
+    const open = () => { opened++; throw Error('unrequested UI') }
+    const app = load(async (url, opts) => {
+      if (url.includes('/nav')) return ok(nav)
+      if (url.includes('/view')) return ok(video)
+      if (url.includes('/fav/')) {
+        assert.match(opts.headers.Cookie, /SESSDATA=test%2Cvalue/)
+        return ok({ list: [] })
+      }
+      assert.ok(url.includes(path), stage)
+      attempts++
+      return Response.json({ code: biliCode, data, message: 'private_text' }, { status: http })
+    }, 'android', { openPage: open, openExternal: open, openWebSession: open })
+    try {
+      await app.cap('auth').restoreSession(logged)
+      for (let i = 0; i < 2; i++) await assert.rejects(call(app), e => {
+        assert.equal(e.code, expected, stage)
+        assert.equal(e.details.stage, stage)
+        assert.equal(e.details.httpStatus, http)
+        assert.equal(e.details.biliCode, biliCode)
+        assert.doesNotMatch(e.message + JSON.stringify(e.details), /private_|https:|B站验证|官网|网页登录|SESSDATA/)
+        return true
+      })
+      assert.equal(attempts, 1, stage)
+      await assert.rejects(app.cap('search').searchSongs('B站验证', 1, 0), /没有待处理/)
+      assert.equal((await app.cap('library').getUserPlaylists()).length, 0)
+      assert.equal(opened, 0)
+    } finally { app.close() }
+  }
+})
+
+test('account validation requires evidence of expiration and keeps uncertain sessions', async () => {
+  for (const [status, code, data, expected] of [
+    [401, -111, {}, 'unknown'], [401, null, {}, 'unknown'], [403, -352, {}, 'unknown'],
+    [200, 0, {}, 'unknown'], [200, 0, { isLogin: false }, 'invalid'],
+    [200, -101, {}, 'invalid'], [200, 0, { isLogin: true, mid: 24 }, 'valid']
+  ]) {
+    const app = load(async () => Response.json({ code, data }, { status }))
+    try { assert.equal(await app.cap('auth').validate(logged), expected) }
+    finally { app.close() }
+  }
+})
+
+test('a blocked search page does not switch to an external browser, replay the query or hijack login', async () => {
+  for (const platform of ['android', 'ios']) {
+    let queries = 0, sessions = 0, external = 0
+    const app = load(async () => {
+      queries++
+      return ok({ v_voucher: 'ticket' }, -352)
+    }, platform, {
+      async openPage() { throw Object.assign(Error(), { code: 'permission-denied' }) },
+      async openWebSession(o) {
+        sessions++
+        if (o.url.startsWith('https://passport.')) throw Object.assign(Error(), { code: 'cancelled' })
+        return { url: o.url, cookies: [] }
+      },
+      async openExternal() { external++ }
+    })
+    try {
+      const auth = app.cap('auth')
+      await auth.restoreSession(logged)
+      const run = term => app.cap('search').searchSongs(term, 1, 0)
+      await assert.rejects(run('private_term'), e => e.details.stage === 'search' && e.details.biliCode === -352)
+      await assert.rejects(auth.webLogin(), { code: 'cancelled' })
+      await assert.rejects(run('B站验证'), platform === 'ios' ? /未取得/ : /不允许/)
+      await assert.rejects(run('another'), { code: 'verification-required' })
+      assert.equal(sessions, platform === 'ios' ? 2 : 1)
+      assert.equal(external, 0)
+      assert.equal(queries, 1)
+    } finally { app.close() }
+  }
+})
+
+test('account checks share throttling only for the same session', async () => {
+  let calls = 0
+  const app = load(async (_, opts) => {
+    calls++
+    if (opts.headers.Cookie.includes('SESSDATA=fresh')) return ok({ isLogin: true, mid: 24 })
+    return ok({}, -111)
+  })
+  try {
+    const auth = app.cap('auth')
+    await Promise.all([assert.rejects(auth.getProfile(logged), { code: 'csrf-failed' }),
+      assert.rejects(auth.getMembership(logged), { code: 'csrf-failed' })])
+    assert.equal(await auth.validate(logged), 'unknown')
+    assert.equal(calls, 1)
+    assert.equal(await auth.validate({ ...logged, SESSDATA: 'fresh' }), 'valid')
+    assert.equal(calls, 2)
+  } finally { app.close() }
+})

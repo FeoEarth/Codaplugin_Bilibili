@@ -156,7 +156,7 @@ export function playback(api: Client): NonNullable<Capabilities['playback.audio@
       }
       return { size }
     } catch (e) {
-      if (code(e) !== 'network' && code(e) !== 'rate-limited') throw e
+      if (!['network', 'rate-limited', 'risk-control'].includes(code(e) || '')) throw e
     }
   }
 

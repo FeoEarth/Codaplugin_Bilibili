@@ -97,7 +97,7 @@ export function iphoneAudio(api: Client, bvid: string, cid: string, aid: unknown
       return audioTracks(api, bytes, durationMs)
     } catch (e) {
       api.check()
-      if (!(e instanceof RangeError) && !['network', 'permission-denied', 'rate-limited'].includes(code(e) || '')) throw e
+      if (!(e instanceof RangeError) && !['network', 'permission-denied', 'rate-limited', 'risk-control'].includes(code(e) || '')) throw e
       // This optional route may be unavailable on older hosts or networks.
       return []
     }

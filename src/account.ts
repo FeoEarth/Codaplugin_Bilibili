@@ -1,5 +1,6 @@
 import type { Capabilities, Coda, Profile } from '../sdk/coda'
 import { Client, QR, code, numberId, safeCookie, type Credentials } from './client'
+import { Access } from './access'
 import { smsAuth } from './sms'
 import { image, text } from './tracks'
 
@@ -12,7 +13,8 @@ function account(api: Client, pairs: Iterable<[string, string]>) {
   return fields
 }
 
-export function auth(coda: Coda, current: () => Client, replace: (session?: Credentials) => void) {
+export function auth(coda: Coda, replace: (session?: Credentials) => void) {
+  const access = new Access(coda)
   let flow: Client | undefined
   let qrKey = ''
   function cancel() {
@@ -23,7 +25,7 @@ export function auth(coda: Coda, current: () => Client, replace: (session?: Cred
   }
   function begin() {
     cancel()
-    return flow = new Client(coda)
+    return flow = new Client(coda, undefined, access)
   }
   const inspector = new Client(coda)
   function restored(input: Credentials) {
@@ -32,12 +34,23 @@ export function auth(coda: Coda, current: () => Client, replace: (session?: Cred
       inspector.fail('auth-required', '请重新登录哔哩哔哩')
     return { ...fields, userid: input.userid }
   }
-  async function inspect(fields: Credentials) {
-    const client = new Client(coda, fields)
+  // Profile, membership and validation may arrive together. Reuse the check
+  // and its cooldown for these credentials only. Never cache a login verdict.
+  let checks: { key: string; access: Access } | undefined
+  function inspect(fields: Credentials) {
+    const key = coda.crypto.sha256([fields.SESSDATA, fields.bili_jct, fields.DedeUserID].join(':'))
+    if (!checks || checks.key !== key) checks = { key, access: new Access(coda, true) }
+    const gate = checks.access
+    return inspector.memo('account:' + key, 0, () => inspectAccount(fields, gate))
+  }
+  async function inspectAccount(fields: Credentials, gate: Access) {
+    const client = new Client(coda, fields, gate)
     try {
-      const info = await client.nav()
+      const info = await client.get('web-interface/nav', {}, { priority: true, stage: 'account' })
       const userId = numberId(info.mid)
-      if (!info.isLogin || !userId || (fields.DedeUserID && fields.DedeUserID !== userId))
+      if (!userId)
+        client.fail('invalid-response', '未取得完整账号信息，请稍后再试')
+      if (fields.DedeUserID && fields.DedeUserID !== userId)
         client.fail('auth-required', '账号核对失败，请重新登录')
       const profile: Profile = { userId, nickname: text(info.uname), avatarUrl: image(info.face), vipType: info.vipType }
       const isMember = info.vipStatus === 1
@@ -104,13 +117,13 @@ export function auth(coda: Coda, current: () => Client, replace: (session?: Cred
       })
     },
     async cancelQr(key) { if (key && key === qrKey) cancel() },
-    async cancelLogin() { current().verification.cancelPage(); cancel() },
+    async cancelLogin() { cancel() },
     async restoreSession(input) {
       cancel()
       try { replace(input && Object.keys(input).length ? restored(input) : undefined) }
       catch (e) { replace(); throw e }
     },
-    async logout() { cancel(); replace() },
+    async logout() { cancel(); checks = undefined; replace() },
     async getProfile(input) { return (await inspect(restored(input))).profile },
     async getMembership(input) { return inspect(restored(input)) },
     async validate(input) {
@@ -120,7 +133,6 @@ export function auth(coda: Coda, current: () => Client, replace: (session?: Cred
   }
   if (typeof coda.ui?.openWebSession === 'function') capability.webLogin = async () => {
     const client = begin()
-    await current().verification.beforeWebLogin()
     client.check()
     const result = await coda.ui.openWebSession({
       url: 'https://passport.bilibili.com/login', title: '登录哔哩哔哩',

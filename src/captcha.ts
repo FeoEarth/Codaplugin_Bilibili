@@ -88,7 +88,7 @@ export async function verify(client: Client, challengeData: Row | (() => Promise
     const { gt, challenge } = data.geetest || {}
     if ((!v4 && data.type !== 'geetest') || typeof gt !== 'string' || !gt || typeof data.token !== 'string' ||
       !data.token || (!v4 && (typeof challenge !== 'string' || !challenge)))
-      client.fail('verification-required', '当前安全验证方式需要使用网页登录')
+      client.fail('verification-required', '当前宿主不支持本次验证方式，请稍后再试')
     const proof = await page.evaluate(widget, { gt, challenge: challenge || '', v4, search })
     client.check()
     if (proof?.error === 'cancelled') client.fail('cancelled', '已取消安全验证')
@@ -98,7 +98,7 @@ export async function verify(client: Client, challengeData: Row | (() => Promise
     for (const field of fields) {
       const value = field === 'gen_time' && Number.isSafeInteger(proof?.[field]) ? String(proof[field]) : proof?.[field]
       if (typeof value !== 'string' || !value || value.length > 8192)
-        client.fail('verification-required', '安全验证未完成，请重试或使用网页登录')
+        client.fail('verification-required', '安全验证未完成，请稍后再试')
       form[field] = value
     }
     return form
