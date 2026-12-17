@@ -54,10 +54,11 @@ export function track(row: Row, part?: Row, known?: Set<string>): Song {
   }
 }
 
-export async function view(api: Client, id: string, search?: string) {
+type Lookup = { search?: string; favorite?: 'video' | 'collection' }
+export async function view(api: Client, id: string, { search, favorite }: Lookup = {}) {
   const bvid = bv(id), aid = numberId(id)
   if (!bvid && !aid) api.fail('not-found', '无效的视频编号')
-  const row = await api.get('web-interface/view', bvid ? { bvid } : { aid }, { ttl: 600000, search })
+  const row = await api.get('web-interface/view', bvid ? { bvid } : { aid }, { ttl: 600000, search, favorite })
   if (!bv(row.bvid) || (bvid && bvid !== row.bvid) || (aid && aid !== String(row.aid)))
     api.fail('not-found', '视频已失效或无法访问')
   return row
@@ -66,9 +67,9 @@ export function parts(row: Row) {
   const pages = list(row.pages).filter(p => numberId(p.cid))
   return pages.length ? pages.map(p => track(row, p)) : numberId(row.cid) ? [track(row)] : []
 }
-export async function aidOf(api: Client, song: Song) {
+export async function aidOf(api: Client, song: Song, favorite?: 'video') {
   const { bvid, cid } = identity(api, song)
-  const row = await view(api, bvid)
+  const row = await view(api, bvid, { favorite })
   if (!parts(row).some(s => s.data?.cid === cid) || !numberId(row.aid))
     api.fail('not-found', '分 P 已失效')
   return String(row.aid)
@@ -88,7 +89,8 @@ export async function mapLimited<T, R>(items: T[], run: (v: T) => Promise<R>, co
 
 // Search cards often have only a BV. Never persist an unstable “P1” alias.
 // Keep first-page duration separate from an anthology's aggregate duration.
-export async function songs(api: Client, rows: Row[], expand = false, search?: string, known?: Set<string>): Promise<Song[]> {
+export async function songs(api: Client, rows: Row[], options: Lookup & { expand?: boolean; known?: Set<string> } = {}): Promise<Song[]> {
+  const { search, favorite, expand, known } = options
   // A partial card response must not turn into a burst of 20 lookups.
   let missing = 0
   const results = await mapLimited(rows.filter(r => bv(r.bvid)), async row => {
@@ -97,7 +99,7 @@ export async function songs(api: Client, rows: Row[], expand = false, search?: s
     const multi = Number(row.videos || row.page || 1) > 1
     if (cid && !multi && (row.videos || row.page || row.duration <= 1200)) return [track(row, undefined, known)]
     try {
-      const resolved = parts(await view(api, row.bvid, search))
+      const resolved = parts(await view(api, row.bvid, { search, favorite }))
       return expand ? resolved : resolved.slice(0, 1)
     } catch (e) {
       if (code(e) === 'not-found') return []

@@ -49,10 +49,10 @@ function albumTracks(album: Album, songs: Song[]) {
   return { album: { ...album, trackCount: songs.length }, songs }
 }
 
-export async function collectionDetail(api: Client, album: Album): Promise<{ album: Album; songs: Song[] }> {
+export async function collectionDetail(api: Client, album: Album, favorite?: 'collection'): Promise<{ album: Album; songs: Song[] }> {
   const [kind, mid, id] = album.id.split(':')
   if (kind === 'parts' && bv(mid)) {
-    const row = await view(api, mid)
+    const row = await view(api, mid, { favorite })
     const tracks = parts(row)
     return albumTracks(collections(row).find(item => item.id === album.id) || album,
       [...new Map(tracks.map(song => [song.id, song])).values()])
@@ -65,14 +65,14 @@ export async function collectionDetail(api: Client, album: Album): Promise<{ alb
   for (let p = 1; ; p++) {
     const page = season
       ? await api.get('polymer/web-space/seasons_archives_list',
-        { mid, season_id: id, page_num: p, page_size: 30, sort_reverse: false }, { sign: true })
-      : await api.get('series/archives', { mid, series_id: id, pn: p, ps: 30, only_normal: true, sort: 'asc' }, { sign: true })
+        { mid, season_id: id, page_num: p, page_size: 30, sort_reverse: false }, { sign: true, favorite })
+      : await api.get('series/archives', { mid, series_id: id, pn: p, ps: 30, only_normal: true, sort: 'asc' }, { sign: true, favorite })
     const items = list(page.archives)
     if (!items.length) break
     if (p === 1 && season) {
       if (page.meta) detail = { ...album, ...collection(page.meta, 'season', mid) }
       // The view response often includes every episode with a CID.
-      const first = await view(api, items[0].bvid)
+      const first = await view(api, items[0].bvid, { favorite })
       const group = first.ugc_season
       if (String(group?.id) === id) {
         const episodes = seasonEpisodes(group, page.page?.total)
@@ -83,7 +83,7 @@ export async function collectionDetail(api: Client, album: Album): Promise<{ alb
     if (rows.length >= (page.page?.total ?? page.meta?.total ?? Infinity) || items.length < 30) break
     if (p >= 50) api.fail('unavailable', '合集过大，请分批导入')
   }
-  const tracks = await songs(api, rows)
+  const tracks = await songs(api, rows, { favorite })
   return albumTracks(detail, tracks.map(s => ({ ...s, album: { id: detail.id, name: detail.title } })))
 }
 
@@ -152,7 +152,7 @@ export function search(api: Client): NonNullable<Capabilities['search@1']> {
       const season = numberId(row.season_id)
       if (!season || seen.has(season)) return collections(row)
       seen.add(season)
-      try { return collections(await view(api, row.bvid, term)) }
+      try { return collections(await view(api, row.bvid, { search: term })) }
       catch (e) { if (code(e) === 'not-found') return collections(row); throw e }
     }, 2)
     return { items: [...new Map(groups.flat().map(a => [a.id, a])).values()].slice(0, limit), hasMore }
@@ -170,7 +170,7 @@ export function search(api: Client): NonNullable<Capabilities['search@1']> {
         if (imported) return slice(imported.items, offset, limit)
       }
       const { rows, keyword: term, known, ...page } = await find(keyword, limit, offset)
-      return { ...page, items: await songs(api, rows, false, term, known) }
+      return { ...page, items: await songs(api, rows, { search: term, known }) }
     },
     async searchArtists(input, limit, offset) {
       suggestion++

@@ -7,7 +7,7 @@ export const favorites = { group: 'fav', ttl: 30000 }
 export async function favoritePage(api: Client, id: string, pn = 1) {
   const media_id = numberId(id)
   if (!media_id) api.fail('not-found', '收藏夹编号无效')
-  const data = await api.get('v3/fav/resource/list', { media_id, pn, ps: 20, platform: 'web' }, favorites)
+  const data = await api.get('v3/fav/resource/list', { media_id, pn, ps: 20, platform: 'web' }, { ...favorites, favorite: 'contents' })
   if (!data.info || String(data.info.id) !== media_id) api.fail('not-found', '收藏夹不存在或无权访问')
   return data
 }
@@ -37,7 +37,7 @@ async function playbackList(api: Client, id: string, first: Row[]) {
   for (;;) {
     const data = await api.get('v2/medialist/resource/list', {
       type: 3, biz_id: id, ps: 100, oid, otype, with_current: false, direction: false, desc: true, sort_field: 1
-    }, { ...favorites, ttl: 0 })
+    }, { ...favorites, ttl: 0, favorite: 'playback' })
     const rows = list(data.media_list)
     if (typeof data.has_more !== 'boolean') return
     for (const row of rows) {
@@ -84,7 +84,7 @@ export function favoriteContents(api: Client, id: string) {
       try { items = await playbackList(api, id, rows) }
       catch (e) {
         api.check()
-        if (!['network', 'not-found', 'unavailable'].includes(code(e) || '')) throw e
+        if (code(e) !== 'not-found') throw e
       }
     }
     if (!items) {
@@ -94,7 +94,7 @@ export function favoriteContents(api: Client, id: string) {
         page = await favoritePage(api, id, pn)
         rows.push(...videos(page))
       }
-      items = await songs(api, rows, true)
+      items = await songs(api, rows, { expand: true, favorite: 'video' })
     }
     api.check()
     const coverUrl = favoriteCover(first.info, first.medias) || items.find(s => s.coverUrl)?.coverUrl

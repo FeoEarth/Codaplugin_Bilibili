@@ -520,3 +520,138 @@ test('cancelling a pending safety challenge prevents a late SMS send', async () 
   assert.equal(requests, 1)
   app.close()
 })
+
+test('favorite denials keep the original stage and both codes without replay, logout or leaked response fields', async () => {
+  for (const [http, status, data, kind, text, wait, message] of [
+    [200, -101, {}, 'auth-required', /登录状态已失效/],
+    [401, null, {}, 'auth-required', /重新登录/],
+    [200, -111, {}, 'csrf-failed', /请求校验/],
+    [429, -509, {}, 'rate-limited', /频繁.*90 秒/, '90'],
+    [412, -412, {}, 'rate-limited', /90 秒/, '90'],
+    [412, -352, { v_voucher: 'private_ticket' }, 'verification-required', /未提供.*入口/],
+    [200, 0, { v_voucher: 'private_ticket' }, 'verification-required', /人机验证/],
+    [403, -105, { verify_url: 'https://passport.bilibili.com.evil.org/verify' }, 'verification-required', /未提供.*入口/],
+    [200, -352, {}, 'verification-required', /未提供.*入口/, null, '请先完成验证'],
+    [200, -412, {}, 'rate-limited', /频繁/, null, '请求过于频繁'],
+    [200, -352, {}, 'risk-control', /未说明具体原因/],
+    [200, -401, {}, 'risk-control', /访问受限/],
+    [412, null, {}, 'risk-control', /访问受限/],
+    [418, -412, {}, 'risk-control', /访问受限/]
+  ]) {
+    let attempts = 0
+    const notices = []
+    const app = load(async (url, options) => {
+      assert.match(options.headers.Cookie, /SESSDATA=test%2Cvalue/)
+      if (url.includes('/web-interface/view')) return ok(video)
+      attempts++
+      assert.ok(url.includes('/created/list-all'))
+      const headers = wait ? { 'Retry-After': wait } : {}
+      return status === null ? new Response('<html>private_ticket</html>', { status: http, headers })
+        : Response.json({ code: status, data, message: (message || '') + 'private_ticket bili_jct=user' }, { status: http, headers })
+    }, 'android', { toast(message) { notices.push(message) } })
+    try {
+      await app.cap('auth').restoreSession(logged)
+      for (let i = 0; i < 2; i++) await assert.rejects(app.cap('library').getUserPlaylists(), e => {
+        assert.equal(e.code, kind)
+        assert.match(e.message, text)
+        assert.equal(e.details.stage, 'created')
+        assert.equal(e.details.httpStatus, http)
+        assert.equal(e.details.biliCode, status ?? undefined)
+        assert.doesNotMatch(e.message + JSON.stringify(e.details), /private_ticket|bili_jct|SESSDATA|https:|B站验证|up_mid/)
+        return true
+      })
+      assert.equal(attempts, 1)
+      assert.equal(notices.length, 1)
+      assert.match(notices[0], text)
+      assert.equal((await app.cap('search').searchSongs(bvid, 1, 0)).items[0].id, song.id)
+    } finally { app.close() }
+  }
+})
+
+test('favorite verification never takes over search, opens a browser, or offers an unavailable entry', async () => {
+  for (const [platform, allow, expected] of [
+    ['android', true, /宿主不支持/], ['ios', false, /宿主不支持/], ['ios', true, /手动完成.*无法同步/]
+  ]) {
+    let opened = 0
+    const open = async () => { opened++ }
+    const app = load(async url => {
+      assert.ok(url.includes('/fav/resource/list'))
+      return ok({ verify_url: 'https://passport.bilibili.com/verify?token=private_ticket' }, -352)
+    }, platform, { openExternal: open, openPage: open, ...(allow ? { openWebSession: open } : {}) })
+    try {
+      await app.cap('auth').restoreSession(logged)
+      await assert.rejects(app.cap('search').searchPlaylists('fid:123', 1, 0), e => {
+        assert.equal(e.code, 'verification-required')
+        assert.equal(e.details.stage, 'contents')
+        assert.match(e.message, expected)
+        assert.doesNotMatch(e.message, /B站验证|private_ticket|搜索|https:/)
+        return true
+      })
+      await assert.rejects(app.cap('search').searchSongs('B站验证', 1, 0), /没有待处理/)
+      assert.equal(opened, 0)
+    } finally { app.close() }
+  }
+})
+
+test('a favorite block stops cover enrichment, bulk fallback and secondary video lookups', async () => {
+  for (const stage of ['covers', 'playback', 'video']) {
+    let blocked = false
+    const paths = []
+    const app = load(async url => {
+      paths.push(new URL(url).pathname)
+      if (url.includes('created/list-all')) return ok({ list: [{ id: 12, mid: 24, media_count: 1 }] })
+      if (url.includes('collected/list')) return ok({ list: [] })
+      if (url.includes('resource/list') && url.includes('/fav/')) return ok({ info: { id: 12 }, has_more: stage === 'playback',
+        medias: [{ type: 2, bvid, page: 2 }] })
+      blocked = true
+      return ok({ v_voucher: 'private_ticket' }, -352)
+    })
+    try {
+      await app.cap('auth').restoreSession(logged)
+      const call = stage === 'covers' ? app.cap('library').getUserPlaylists()
+        : app.cap('catalog').getPlaylistDetail({ id: 'fav:12' })
+      await assert.rejects(call, e => e.code === 'verification-required' && e.details.stage === stage)
+      assert.ok(blocked)
+      assert.equal(paths.length, stage === 'covers' ? 3 : 2)
+    } finally { app.close() }
+  }
+})
+
+test('failed favorites writes leave the last successful folder and login intact', async () => {
+  let requests = 0
+  const app = load(async (url, options) => {
+    requests++
+    if (url.includes('created/list-all')) return ok({ list: [{ id: 1, mid: 24, attr: 0 }] })
+    if (url.includes('/fav/resource/list')) return ok({ info: { id: 1, mid: 24, attr: 0 },
+      medias: [{ type: 2, bvid, page: 1, cid: 42 }] })
+    if (url.includes('/view')) return ok(video)
+    assert.ok(url.includes('/resource/deal'))
+    assert.equal(options.form.csrf, logged.bili_jct)
+    return ok({ v_voucher: 'private_ticket' }, -352)
+  })
+  try {
+    await app.cap('auth').restoreSession(logged)
+    const library = app.cap('library')
+    const [track] = await library.getLikedSongs()
+    await assert.rejects(app.cap('mutations').likeSong(track, false),
+      e => e.code === 'verification-required' && e.details.stage === 'update')
+    assert.equal((await library.getLikedSongs())[0].id, track.id)
+    assert.equal(requests, 4)
+  } finally { app.close() }
+})
+
+test('incomplete favorite lists and server errors do not become empty libraries or trigger a retry', async () => {
+  for (const [response, code] of [
+    [ok({}), 'invalid-response'], [ok({ list: [], count: 3 }), 'invalid-response'],
+    [new Response('service unavailable', { status: 503 }), 'network']
+  ]) {
+    let attempts = 0
+    const app = load(async () => { attempts++; return response })
+    try {
+      await app.cap('auth').restoreSession(logged)
+      await assert.rejects(app.cap('library').getUserPlaylists(),
+        e => e.code === code && e.details.stage === 'created' && e.details.httpStatus === response.status)
+      assert.equal(attempts, 1)
+    } finally { app.close() }
+  }
+})

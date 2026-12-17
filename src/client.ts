@@ -1,4 +1,5 @@
 import type { Coda, CodaResponse, FetchInit } from '../sdk/coda'
+import { FavoriteAccess, type FavoriteStage } from './favoriteAccess'
 import { SearchVerification } from './verification'
 
 export const SITE = 'https://www.bilibili.com/'
@@ -27,6 +28,7 @@ export function query(values: Params, signing = false) {
 interface Options {
   sign?: boolean
   search?: string
+  favorite?: FavoriteStage
   ttl?: number
   priority?: boolean
   form?: Record<string, string>
@@ -54,13 +56,14 @@ export class Client {
   private cache = new Map<string, Entry>()
   private active = new Map<symbol, number>()
   private next = 0
+  private readonly favorites: FavoriteAccess
   readonly verification = new SearchVerification(this)
   private nextSearch = 0
   private blocked = new Map<string, Cooldown>()
   private closed = false
   private guest: Credentials = {}
   private expired = false
-  constructor(readonly coda: Coda, readonly session?: Credentials) {}
+  constructor(readonly coda: Coda, readonly session?: Credentials) { this.favorites = new FavoriteAccess(coda) }
 
   fail(id: string, message: string, status?: number): never {
     throw this.coda.sources.error(id, message, status == null ? undefined : { status })
@@ -106,12 +109,16 @@ export class Client {
   // Keep each timer with the invocation that owns it. QuickJS drops that
   // invocation's timers on cancellation. A global queue would stall every
   // subsequent song. Leave one slot for the player during bulk catalog reads.
-  private async acquire(priority: boolean, timeout: number, scope: string, pace: boolean) {
+  private async acquire(priority: boolean, timeout: number, scope: string, pace: boolean, favorite?: FavoriteStage) {
     const end = Date.now() + 8000
     for (;;) {
       this.check()
       const now = Date.now()
-      if (now >= end) this.fail('rate-limited', '请求较多，请稍后重试')
+      if (favorite) this.favorites.guard()
+      if (now >= end) {
+        if (favorite) this.favorites.limited(favorite)
+        this.fail('rate-limited', '请求较多，请稍后重试')
+      }
       for (const [key, until] of this.active) if (until <= now) this.active.delete(key)
       if (scope === 'search') this.verification.guard()
       const next = pace ? Math.max(this.next, this.nextSearch) : this.next
@@ -126,26 +133,37 @@ export class Client {
     }
   }
 
-  async fetch(url: string, init: FetchInit = {}, priority = false, scope = ''): Promise<CodaResponse> {
+  async fetch(url: string, init: FetchInit = {}, priority = false, scope = '', favorite?: FavoriteStage): Promise<CodaResponse> {
     const host = url.split('/')[2]
     const timeout = init.timeout || 5500
-    const token = await this.acquire(priority, timeout, scope, scope === 'search' && url.includes('/search/type?'))
+    const token = await this.acquire(priority, timeout, scope, scope === 'search' && url.includes('/search/type?'), favorite)
     try {
       this.check()
-      if (this.expired && this.session) this.authError()
-      for (const key of [host, scope]) {
+      if (favorite) this.favorites.guard()
+      if (this.expired && this.session) {
+        if (favorite) this.favorites.transport(favorite, 'auth-required')
+        this.authError()
+      }
+      for (const key of favorite ? [host] : [host, scope]) {
         const block = key && this.blocked.get(key)
-        if (block && block.until > Date.now()) this.explain(block)
+        if (block && block.until > Date.now()) {
+          if (favorite) this.favorites.limited(favorite, block.until, block.status)
+          this.explain(block)
+        }
       }
       let response: CodaResponse
       try {
         response = await this.coda.net.fetch(url, { timeout, userAgent: UA, redirect: 'error', ...init, cookies: false })
       } catch (e) {
         this.check()
+        if (favorite && code(e) === 'permission-denied') this.favorites.transport(favorite, 'permission-denied')
+        if (favorite && code(e) === 'cancelled') this.fail('cancelled', '请求已取消')
         if (code(e) === 'cancelled' || code(e) === 'permission-denied') throw e
         this.fail('network', '连接哔哩哔哩失败')
       }
       this.check()
+      // Favorites need the Bilibili code as well as the HTTP status.
+      if (favorite) return response
       if (response.status === 429 || response.status === 412 && (scope !== 'search' || response.headers.get('Retry-After'))) {
         const delay = response.headers.get('Retry-After') || ''
         const wait = Number(delay) * 1000 || Date.parse(delay) - Date.now() || 60000
@@ -155,10 +173,10 @@ export class Client {
     } finally { this.active.delete(token) }
   }
 
-  async identifyGuest() {
+  async identifyGuest(favorite?: FavoriteStage) {
     if (this.session || this.guest.buvid3 || this.guest.buvid4) return
     try {
-      const fp = await this.get('frontend/finger/spi', {}, { ttl: 3600000 })
+      const fp = await this.get('frontend/finger/spi', {}, { ttl: 3600000, favorite: favorite && 'device' })
       for (const i of [3, 4]) if (safeCookie(fp['b_' + i])) this.guest['buvid' + i] = fp['b_' + i]
     } catch (e) { if (code(e) !== 'network') throw e }
   }
@@ -167,8 +185,8 @@ export class Client {
     return ['buvid3', 'buvid4'].filter(k => safeCookie(fields[k]))
       .map(name => ({ name, value: fields[name], domain: '.bilibili.com', path: '/' }))
   }
-  private async sign(params: Params) {
-    const { wbi_img: w } = await this.nav()
+  private async sign(params: Params, favorite?: FavoriteStage) {
+    const { wbi_img: w } = await this.nav(favorite)
     const hex = (s: string) => /\/([0-9a-f]{32})\./i.exec(s)?.[1] || ''
     const raw = hex(w?.img_url) + hex(w?.sub_url)
     if (raw.length !== 64) this.fail('network', '未取得有效的 WBI 密钥')
@@ -176,17 +194,17 @@ export class Client {
     const encoded = query({ ...params, wts: Math.floor(Date.now() / 1000) }, true)
     return encoded + '&w_rid=' + this.coda.crypto.md5(encoded + key, 'hex')
   }
-  nav() {
-    return this.get('web-interface/nav', {}, { priority: true, ttl: 600000, group: 'nav' })
+  nav(favorite?: FavoriteStage) {
+    return this.get('web-interface/nav', {}, { priority: true, ttl: 600000, group: 'nav', favorite: favorite && 'nav' })
   }
   get(path: string, params: Params = {}, options: Options = {}): Promise<Row> {
-    const key = path + '?' + query(params) + (options.sign ? '#wbi' : '')
+    const key = (options.favorite ? 'fav:' + options.favorite + ':' : '') + path + '?' + query(params) + (options.sign ? '#wbi' : '')
     return this.memo(key, options.ttl ?? 60000, () => this.request(path, params, options), options.group)
   }
-  async post(path: string, form: Record<string, string>) {
+  async post(path: string, form: Record<string, string>, favorite?: FavoriteStage) {
     const { bili_jct: csrf } = this.requireLogin()
     if (!csrf) this.fail('auth-required', '登录凭证不完整，请重新登录')
-    return this.request(path, {}, { form: { ...form, csrf } })
+    return this.request(path, {}, { form: { ...form, csrf }, favorite })
   }
   async gaia(action: 'register' | 'validate', fields: Credentials) {
     const csrf = this.session?.bili_jct
@@ -198,11 +216,13 @@ export class Client {
     const base = api ? API + path : path
     if (!api && base !== SUGGEST && base !== QR + 'generate' && base !== QR + 'poll')
       this.fail('permission-denied', '不支持的接口')
+    const { favorite } = opts
+    if (favorite) this.favorites.guard()
     const scope = opts.search ? 'search' : path
     if (opts.search) this.verification.guard()
     const headers: Record<string, string> = { ...web, Accept: 'application/json' }
     if (api) {
-      if (path !== 'frontend/finger/spi' && path !== 'web-interface/nav') await this.identifyGuest()
+      if (path !== 'frontend/finger/spi' && path !== 'web-interface/nav') await this.identifyGuest(favorite)
       const fields = this.session || this.guest
       const cookies = ['SESSDATA','bili_jct','DedeUserID','DedeUserID__ckMd5','buvid3','buvid4']
         .filter(k => safeCookie(fields[k])).map(k => k + '=' + fields[k])
@@ -210,16 +230,28 @@ export class Client {
       if (cookies.length) headers.Cookie = cookies.join('; ')
     }
     for (let attempt = 0; ; attempt++) {
-      const encoded = opts.sign ? await this.sign(params) : query(params)
+      const encoded = opts.sign ? await this.sign(params, favorite) : query(params)
       let res: CodaResponse
       try {
         res = await this.fetch(base + (encoded ? '?' + encoded : ''), {
           headers, timeout: opts.timeout || 5500, ...(opts.form ? { method: 'POST', form: opts.form } : {})
-        }, opts.priority, scope)
-        if (res.status >= 500) this.fail('network', '哔哩哔哩暂时不可用', res.status)
+        }, opts.priority, scope, favorite)
+        if (!favorite && res.status >= 500) this.fail('network', '哔哩哔哩暂时不可用', res.status)
       } catch (e) {
+        if (favorite) {
+          if (code(e) === 'network') this.favorites.transport(favorite, 'network')
+          throw e
+        }
         if (!attempt && api && !opts.form && code(e) === 'network') continue
         throw e
+      }
+      if (favorite) {
+        let body: Row | undefined
+        try { body = await res.json() } catch { /* A denial may be an HTML page. */ }
+        this.check()
+        if (favorite === 'nav' && !this.session && res.ok && body?.code === -101 && body.data?.wbi_img)
+          return body.data
+        return this.favorites.read(favorite, res, body)
       }
       if (res.status === 401) this.authError()
       if ([403, 412, 418].includes(res.status)) {
