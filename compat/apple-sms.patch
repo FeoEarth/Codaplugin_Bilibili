@@ -1,0 +1,18 @@
+diff --git a/Sources/Coda/Features/Pages/PlatformLoginSheet.swift b/Sources/Coda/Features/Pages/PlatformLoginSheet.swift
+--- a/Sources/Coda/Features/Pages/PlatformLoginSheet.swift
++++ b/Sources/Coda/Features/Pages/PlatformLoginSheet.swift
+@@ -124,5 +124,13 @@
+             LoginSubmitButton(title: "登录", isBusy: session.activity == .signingIn || session.isSaving,
+                               isEnabled: !isBusy && hasPhone && PlatformQRLogin.smsCode(login.smsCode) != nil, action: submit)
+-            Text("仅支持大陆手机号。平台可能要求先完成安全验证；收不到验证码时请改用扫码登录。")
++            if login.methods.contains(.web) {
++                Button("其他国家或地区？前往网页登录") {
++                    focus = nil
++                    session.select(.web, addsAccount: addsAccount)
++                }
++                .buttonStyle(.plain).font(Theme.Typography.caption).foregroundStyle(Theme.accent)
++                .disabled(isBusy)
++            }
++            Text("此表单仅支持中国大陆手机号。平台可能要求先完成安全验证。")
+                 .font(Theme.Typography.caption).foregroundStyle(.tertiary).multilineTextAlignment(.center)
+                 .fixedSize(horizontal: false, vertical: true)

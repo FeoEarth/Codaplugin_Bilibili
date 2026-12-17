@@ -28,6 +28,10 @@ async function pages(read: (p: number) => Promise<Row>, key: string) {
 }
 
 export function library(api: Client, chart: (id: string) => Promise<Song[]>) {
+  // Apple renders an omitted count as zero. Retain only card metadata
+  // from this session's latest index, never a substitute list of songs.
+  let lastCards = new Map<string, Pick<Playlist, 'trackCount' | 'coverUrl'>>()
+
   async function own() {
     const { userid } = api.requireLogin()
     const data = await api.get('v3/fav/folder/created/list-all', { up_mid: userid }, { ...options, favorite: 'created' })
@@ -44,6 +48,13 @@ export function library(api: Client, chart: (id: string) => Promise<Song[]>) {
     return detail.playlist.coverUrl || detail.songs.find(song => song.coverUrl)?.coverUrl || null
   }
 
+  // A missing page affects this card only. Authentication and access
+  // failures still stop the batch, including the remaining cover requests.
+  function optionalCardError(e: unknown) {
+    api.check()
+    if (!['network', 'not-found', 'unavailable', 'invalid-response'].includes(code(e) || '')) throw e
+  }
+
   async function summaries(created: Row[], saved: Row[], userid: string) {
     // list-all includes private folders and the default-folder flags, but
     // routinely omits cover. Join the richer paginated index by owner and ID.
@@ -57,10 +68,7 @@ export function library(api: Client, chart: (id: string) => Promise<Song[]>) {
           const cover = image(row.cover)
           if (cover && String(row.mid) === userid) covers.set(String(row.id), cover)
         }
-      } catch (e) {
-        api.check()
-        if (!['network', 'not-found', 'unavailable'].includes(code(e) || '')) throw e
-      }
+      } catch (e) { optionalCardError(e) }
     }
     const result = [...created.map(row => folder(row, true)), ...saved.filter(r => numberId(r.id)).map(r => folder(r, false))]
     for (const p of result) if (p.isOwned && !p.coverUrl) p.coverUrl = covers.get(p.id.slice(4))
@@ -71,10 +79,16 @@ export function library(api: Client, chart: (id: string) => Promise<Song[]>) {
         p.trackCount = detail.songs.length
         p.coverUrl ??= detail.playlist.coverUrl
       } catch (e) {
-        api.check()
-        if (!['network', 'not-found', 'unavailable'].includes(code(e) || '')) throw e
+        optionalCardError(e)
+        if (code(e) === 'invalid-response') {
+          const previous = lastCards.get(p.id)
+          p.trackCount = previous?.trackCount
+          p.coverUrl ??= previous?.coverUrl
+        }
       }
     }, 3)
+    api.check()
+    lastCards = new Map(result.map(({ id, trackCount, coverUrl }) => [id, { trackCount, coverUrl }]))
     return result
   }
 
@@ -117,6 +131,8 @@ export function library(api: Client, chart: (id: string) => Promise<Song[]>) {
   async function mutate(path: keyof typeof operations, fields: Record<string, string>) {
     const result = await api.post('v3/fav/' + path, fields, operations[path])
     api.invalidate('fav')
+    const changed = fields.add_media_ids || fields.del_media_ids || fields.media_ids || fields.media_id
+    if (changed) lastCards.delete('fav:' + changed)
     return result
   }
   async function update(row: Row, tracks: Song[], adding: boolean) {

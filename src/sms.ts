@@ -70,7 +70,7 @@ export function smsAuth(coda: Coda, begin: () => Client,
         throw coda.sources.error('code-expired', '请先获取短信验证码')
       }
       const { client, recipient: expected, key } = pending
-      if (binding(key, number) !== expected) client.fail('code-expired', '手机号已更改，请重新获取验证码')
+      if (binding(key, number) !== expected) client.fail('code-expired', '区号或手机号已更改，请重新获取验证码')
       if (typeof otp !== 'string' || !/^\d{6}$/.test(otp)) client.fail('invalid-code', '请输入 6 位短信验证码')
       busy = client
       try {

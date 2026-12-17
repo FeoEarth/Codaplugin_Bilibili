@@ -135,7 +135,12 @@ export function auth(coda: Coda, replace: (session?: Credentials) => void) {
     const client = begin()
     client.check()
     const result = await coda.ui.openWebSession({
-      url: 'https://passport.bilibili.com/login', title: '登录哔哩哔哩',
+      // The mobile page opens on SMS with Bilibili's own region selector.
+      // Desktop user agents are otherwise redirected to the password form.
+      url: 'https://passport.bilibili.com/h5-app/passport/login', title: '哔哩哔哩 · 手机号登录与区号选择',
+      userAgent: ['ios', 'macos'].includes(coda.device.platform)
+        ? 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1'
+        : 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/137.0.0.0 Mobile Safari/537.36',
       // The Android and Windows hosts return only the named cookies.
       finish: { cookie: ['SESSDATA', 'bili_jct', 'DedeUserID'] }
     })

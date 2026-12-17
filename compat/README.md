@@ -32,6 +32,17 @@ node compat/apply.mjs android /path/to/Coda_Android --apply
 
 补丁按 HTTPS 目标域名决定固定头，不读取插件提供的任意头或账号 Cookie。Android 和 Windows 逐跳重新检查，并识别 URL 的 `deadline`。Apple 覆盖探测、预取、缓存读取和流式播放。起播和预取没有指定范围时，默认从第一个字节读取（`Range: bytes=0-`），保留播放器指定的探测和跳转范围。Android 现有的 `boundedRanges` 和 `refreshAudio` 扩展只在该平台使用。
 
+## 短信登录区号
+
+Apple 版 Coda 0.1.7 的原生表单固定为 +86，插件收到号码前宿主已完成校验。其他区号可以直接从「网页登录」进入 B 站的国家和地区列表，无需修改宿主。
+
+[可选的入口补丁](apple-sms.patch)给同时提供短信和网页登录的平台加一条跳转提示。用户仍需点「打开登录网页」。补丁只改登录界面，不转交已填写的手机号或验证码。在插件仓库里可单独检查和应用到上表的 Apple 版本。
+
+```sh
+git -C /path/to/Coda apply --check "$PWD/compat/apple-sms.patch"
+git -C /path/to/Coda apply "$PWD/compat/apple-sms.patch"
+```
+
 ## 搜索人机验证
 
 原版宿主限制交互网页出现的位置。要让用户直接在搜索里答题，在上面的命令中加上 `--verification`，会一起检查或应用音频头和验证补丁。以 Apple 宿主为例。

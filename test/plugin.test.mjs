@@ -373,6 +373,113 @@ test('favorite pagination drops partial batches and deduplicates BV + CID across
   app.close()
 })
 
+test('a missing folder page does not hide other cards or turn a damaged folder into an empty one', async () => {
+  const calls = []
+  const app = load(async url => {
+    const u = new URL(url)
+    if (url.includes('created/list-all')) return ok({ list: [1, 2, 3].map(id =>
+      ({ id, mid: 24, attr: id === 1 ? 0 : 2, title: '夹' + id, media_count: 2 })) })
+    if (url.includes('collected/list')) return ok({ list: [] })
+    if (url.includes('created/list')) return ok({ count: 3, list: null })
+    if (url.includes('/medialist/')) {
+      calls.push('bulk')
+      assert.equal(u.searchParams.get('biz_id'), '1')
+      // Two CIDs from just one video cannot account for two saved resources.
+      return ok({ has_more: false, media_list: [{ type: 2, bvid, page: 2, pages: [{ id: 1 }, { id: 2 }] }] })
+    }
+    const id = Number(u.searchParams.get('media_id'))
+    calls.push(id)
+    if (id === 1) return ok({ info: { id, media_count: 2 }, medias: null, has_more: false })
+    if (id === 2) return ok({ info: { id }, medias: [{ type: 2, bvid, page: 1, cid: 42 }] })
+    return ok({ info: { id } })
+  }, 'ios')
+  try {
+    await app.cap('auth').restoreSession(logged)
+    const lib = app.cap('library'), catalog = app.cap('catalog')
+    const cards = await lib.getUserPlaylists()
+    assert.deepEqual(Array.from(cards, p => p.title), ['夹1', '夹2', '夹3'])
+    assert.deepEqual(Array.from(cards, p => p.trackCount), [undefined, 1, undefined])
+    assert.equal((await catalog.getPlaylistDetail(cards[1])).songs[0].id, song.id)
+    for (const read of [() => lib.getLikedSongs(), () => catalog.getPlaylistDetail(cards[2])])
+      await assert.rejects(read(), e => e.code === 'invalid-response' && e.details.stage === 'contents' &&
+        e.details.httpStatus === 200 && e.details.biliCode === 0 && !/登录|验证/.test(e.message))
+    assert.deepEqual(calls.sort(), [1, 2, 3, 'bulk'])
+  } finally { app.close() }
+})
+
+test('an incomplete refresh retains only the current session’s card, never stale membership', async () => {
+  let missing = false
+  const cover = 'https://i0.hdslb.com/bfs/cover'
+  const app = load(async url => {
+    if (url.includes('created/list-all')) return ok({ list: [{ id: 12, mid: 24, attr: 0 }] })
+    if (url.includes('collected/list')) return ok({ list: [] })
+    if (url.includes('folder/add')) { missing = true; return ok({ id: 15, mid: 24 }) }
+    return ok({ info: { id: 12 }, medias: missing ? null : [{ type: 2, bvid, cid: 42, page: 1, cover }] })
+  }, 'ios')
+  try {
+    const auth = app.cap('auth')
+    await auth.restoreSession(logged)
+    const lib = app.cap('library')
+    assert.equal((await lib.getUserPlaylists())[0].trackCount, 1)
+    await app.cap('mutations').createPlaylist('新建', true)
+    const [card] = await lib.getUserPlaylists()
+    assert.equal(card.coverUrl, cover)
+    assert.equal(card.trackCount, 1)
+    await assert.rejects(lib.getLikedSongs(), { code: 'invalid-response' })
+    await auth.restoreSession(logged)
+    const [fresh] = await app.cap('library').getUserPlaylists()
+    assert.equal(fresh.coverUrl, undefined)
+    assert.equal(fresh.trackCount, undefined)
+  } finally { app.close() }
+})
+
+test('a confirmed empty folder needs no fallback, a missing first page can recover all parts via playback', async () => {
+  let bulk = 0
+  const app = load(async url => {
+    const u = new URL(url)
+    if (url.includes('/medialist/')) {
+      bulk++
+      assert.equal(u.searchParams.get('biz_id'), '3')
+      if (u.searchParams.get('oid') === '12') return ok({ has_more: false, media_list: null })
+      return ok({ has_more: true, media_list: [{ type: 2, id: 12, bvid, page: 2, pages: [{ id: 42 }, { id: 43 }] }] })
+    }
+    const id = Number(u.searchParams.get('media_id'))
+    if (id === 1) return ok({ info: { id, media_count: '0' }, has_more: '0' })
+    if (id === 2) return ok({ info: { id, media_count: 0 }, medias: null, has_more: false })
+    return ok({ info: { id, media_count: 1 }, medias: [], has_more: false })
+  }, 'ios')
+  try {
+    await app.cap('auth').restoreSession(logged)
+    const catalog = app.cap('catalog')
+    for (const id of ['fav:1', 'fav:2']) assert.equal((await catalog.getPlaylistDetail({ id })).songs.length, 0)
+    assert.equal(bulk, 0)
+    const card = (await app.cap('search').searchPlaylists('fid:3', 1, 0)).items[0]
+    assert.equal(card.trackCount, 2)
+    assert.deepEqual(Array.from((await catalog.getPlaylistDetail(card)).songs, t => t.id), [song.id, bvid + ':43'])
+    assert.equal(bulk, 2)
+  } finally { app.close() }
+})
+
+test('a missing continuation or a verification challenge cannot yield a partial playlist', async () => {
+  for (const blocked of [false, true]) {
+    let count = 0
+    const app = load(async url => {
+      count++
+      if (url.includes('/medialist/')) return blocked ? ok({ need_verify: 1 }) : ok({ has_more: false, media_list: [] })
+      if (url.includes('pn=2')) return ok({ info: { id: 1, media_count: 0 }, medias: null, has_more: false })
+      return ok({ info: { id: 1, media_count: 22 }, has_more: true,
+        medias: blocked ? null : [{ type: 2, bvid, cid: 42, page: 1 }] })
+    }, 'ios')
+    try {
+      await app.cap('auth').restoreSession(logged)
+      await assert.rejects(app.cap('catalog').getPlaylistDetail({ id: 'fav:1' }), {
+        code: blocked ? 'verification-required' : 'invalid-response'
+      })
+      assert.equal(count, blocked ? 2 : 3)
+    } finally { app.close() }
+  }
+})
+
 test('LRC offsets and repeated lines keep only supplied times', async () => {
   const app = load(async url => url.includes('/spi') ? ok({}) : ok({ ...video,
     desc: '歌词\n[offset:100]\n[00:01.1][00:04.900]第一句\n[00:02.34]第二句\n[00:03.5]第三句' }))
@@ -408,7 +515,10 @@ test('web authorization requests both parent-domain session and CSRF cookies', a
     assert.ok(opts.headers.Cookie.includes('SESSDATA=') && opts.headers.Cookie.includes('bili_jct='))
     return ok({ isLogin: true, mid: 24, uname: 'user' })
   }, 'android', {
-    async openWebSession({ finish }) {
+    async openWebSession({ finish, url, userAgent }) {
+      assert.equal(url, 'https://passport.bilibili.com/h5-app/passport/login')
+      assert.match(userAgent, /Mobile/)
+      assert.deepEqual(Array.from(finish.cookie), ['SESSDATA', 'bili_jct', 'DedeUserID'])
       return { url: 'https://passport.bilibili.com', cookies: finish.cookie.map(name =>
         ({ name, domain: '.bilibili.com', value: logged[name] })) }
     }
@@ -500,6 +610,28 @@ test('SMS binds one verification to the recipient, accepts a corrected code and 
   assert.equal(sends, 1)
   assert.equal(attempts, 2)
   app.close()
+})
+
+test('international SMS keeps the local number and binds verification to the chosen dialling code', async () => {
+  const recipient = { countryCode: '852', phone: '51234567' }
+  const calls = []
+  const app = load(async (url, opts) => {
+    if (url.includes('/captcha?')) return ok(challenge)
+    calls.push([opts.form.cid, opts.form.tel])
+    if (url.endsWith('/sms/send')) return ok({ captcha_key: 'ticket2' })
+    return Response.json({ code: -400, message: '短信验证码错误' })
+  }, 'android', { async openPage() {
+    return { async show() {}, async close() {}, async evaluate() { return proof } }
+  } })
+  try {
+    const auth = app.cap('auth')
+    await auth.sendSmsCode(recipient)
+    const input = { ...recipient, code: '123456' }
+    await assert.rejects(auth.smsLogin({ ...input, countryCode: '853' }), /区号/)
+    assert.equal(calls.length, 1)
+    await assert.rejects(auth.smsLogin(input), { code: 'invalid-code' })
+    assert.deepEqual(calls, [['852', '51234567'], ['852', '51234567']])
+  } finally { app.close() }
 })
 
 test('cancelling a pending safety challenge prevents a late SMS send', async () => {

@@ -195,8 +195,9 @@ export class Access {
       : !(rows === null && count === 0 && !data?.has_more)
     if (['created', 'collected', 'covers'].includes(stage) && incomplete(data?.list, data?.count))
       fail('invalid-response', '列表不完整，请稍后再试')
-    if (stage === 'contents' && incomplete(data?.medias, data?.info?.media_count))
-      fail('invalid-response', '内容不完整，请稍后再试')
+    // A resource page needs its requested ID and page number to distinguish
+    // an empty folder from a missing page. Keep the diagnostics for that check.
+    if (stage === 'contents') return { ...data, diagnostics }
     return data ?? {}
   }
 }

@@ -1,15 +1,40 @@
 import type { Song } from '../sdk/coda'
 import { Client, code, list, numberId, type Row } from './client'
+import { details, diagnosticText, type Diagnostics } from './access'
 import { bv, image, songs, track } from './tracks'
 
 export const favorites = { group: 'fav', ttl: 30000 }
+
+function incomplete(api: Client, diagnostics: Diagnostics): never {
+  throw api.coda.sources.error('invalid-response',
+    'B站未返回完整的收藏夹内容，请稍后刷新' + diagnosticText(diagnostics), details(diagnostics))
+}
 
 export async function favoritePage(api: Client, id: string, pn = 1) {
   const media_id = numberId(id)
   if (!media_id) api.fail('not-found', '收藏夹编号无效')
   const data = await api.get('v3/fav/resource/list', { media_id, pn, ps: 20, platform: 'web' }, { ...favorites, favorite: 'contents' })
-  if (!data.info || String(data.info.id) !== media_id) api.fail('not-found', '收藏夹不存在或无权访问')
-  return data
+  const { info, medias, diagnostics } = data
+  if (!numberId(info?.id)) incomplete(api, diagnostics)
+  if (String(info.id) !== media_id) api.fail('not-found', '收藏夹不存在或无权访问')
+  const more = data.has_more
+  if (more != null && ![true, false, 0, 1, '0', '1'].includes(more)) incomplete(api, diagnostics)
+  const has_more = more === true || more === 1 || more === '1'
+  const rows = list(medias)
+  if (medias != null && (!Array.isArray(medias) || rows.length !== medias.length)) incomplete(api, diagnostics)
+  // Bilibili can omit medias on an empty folder. An empty later page, even
+  // with a zero count, cannot confirm the preceding page's has_more flag.
+  let missingCount = 0
+  if (!rows.length) {
+    if (pn !== 1) incomplete(api, diagnostics)
+    if (info.media_count === 0 || info.media_count === '0') {
+      if (has_more) incomplete(api, diagnostics)
+    } else {
+      missingCount = Number(numberId(info.media_count))
+      if (!Number.isSafeInteger(missingCount) || !missingCount) incomplete(api, diagnostics)
+    }
+  }
+  return { info, medias: rows, has_more, missingCount, diagnostics }
 }
 
 function available(row: Row) {
@@ -30,7 +55,8 @@ export function favoriteCover(info: Row, media?: unknown): string | undefined {
 
 // The playback list includes all CIDs in batches of 100 videos. Its attr
 // describes the archive, unlike the availability flag on a v3 favorite.
-async function playbackList(api: Client, id: string, first: Row[]) {
+async function playbackList(api: Client, id: string, first: Row[], missingCount: number) {
+  const recovered = missingCount ? new Set<string>() : undefined
   const items = new Map<string, Song>()
   const cursors = new Set<string>()
   let oid = '0', otype = 2
@@ -39,12 +65,18 @@ async function playbackList(api: Client, id: string, first: Row[]) {
       type: 3, biz_id: id, ps: 100, oid, otype, with_current: false, direction: false, desc: true, sort_field: 1
     }, { ...favorites, ttl: 0, favorite: 'playback' })
     const rows = list(data.media_list)
-    if (typeof data.has_more !== 'boolean') return
+    // The last cursor can legitimately return media_list: null and has_more: false.
+    if (typeof data.has_more !== 'boolean' || !('media_list' in data) ||
+        (data.media_list != null && !Array.isArray(data.media_list))) return
     for (const row of rows) {
       const bvid = bv(row.bv_id || row.bvid)
       if (!bvid || (row.type !== 2 && row.type !== 12)) continue
       const pages = list(row.pages)
       if (!pages.length || pages.length !== Number(row.page)) return
+      if (recovered) {
+        if (new Set(pages.map(p => numberId(p.id))).size !== pages.length) return
+        recovered.add(bvid)
+      }
       const video = { ...row, bvid, videos: pages.length, desc: row.intro }
       for (const part of pages) {
         const cid = numberId(part.id)
@@ -61,6 +93,9 @@ async function playbackList(api: Client, id: string, first: Row[]) {
     if (!oid || !numberId(otype) || cursors.has(cursor) || cursors.size >= 100) return
     cursors.add(cursor)
   }
+  // The v3 count is videos, not CIDs. With no first-page IDs to compare,
+  // require every saved video to be accounted for before accepting v2.
+  if (recovered && recovered.size !== missingCount) return
   // Do not replace an accessible folder with an empty or unrelated response.
   for (const row of first) {
     const cid = numberId(row.ugc?.first_cid || row.cid)
@@ -80,14 +115,21 @@ export function favoriteContents(api: Client, id: string) {
     const first = await favoritePage(api, id)
     const rows = videos(first)
     let items: Song[] | undefined
-    if (first.has_more || rows.filter(r => r.page > 1).length > 1) {
-      try { items = await playbackList(api, id, rows) }
-      catch (e) {
-        api.check()
-        if (code(e) !== 'not-found') throw e
+    if (first.missingCount || first.has_more || rows.filter(r => r.page > 1).length > 1) {
+      const read = async () => {
+        try { return await playbackList(api, id, rows, first.missingCount) }
+        catch (e) {
+          api.check()
+          if (code(e) !== 'not-found') throw e
+        }
       }
+      // A failed recovery is shared by the library, liked songs and detail.
+      items = first.missingCount
+        ? await api.memo('fav:recovery:' + id + ':' + first.missingCount, favorites.ttl, read, favorites.group)
+        : await read()
     }
     if (!items) {
+      if (first.missingCount) incomplete(api, first.diagnostics)
       let page = first
       for (let pn = 2; page.has_more; pn++) {
         if (pn > 100) api.fail('unavailable', '收藏夹未能完整读取')
