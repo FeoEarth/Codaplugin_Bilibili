@@ -181,9 +181,15 @@ export class Client {
   private nav(favorite?: FavoriteStage) {
     return this.get('web-interface/nav', {}, { priority: true, ttl: 600000, group: 'nav', favorite: favorite && 'nav' })
   }
+  private cacheKey(path: string, params: Params, options: Options) {
+    return (options.favorite || options.stage || stageOf(path)) + ':' + path + '?' + query(params) + (options.sign ? '#wbi' : '')
+  }
+  hasCached(path: string, params: Params) {
+    const entry = this.cache.get(this.cacheKey(path, params, {}))
+    return !!entry && entry.until > Date.now()
+  }
   get(path: string, params: Params = {}, options: Options = {}): Promise<Row> {
-    const key = (options.favorite || options.stage || stageOf(path)) + ':' + path + '?' + query(params) + (options.sign ? '#wbi' : '')
-    return this.memo(key, options.ttl ?? 60000, () => this.request(path, params, options), options.group)
+    return this.memo(this.cacheKey(path, params, options), options.ttl ?? 60000, () => this.request(path, params, options), options.group)
   }
   async post(path: string, form: Record<string, string>, favorite?: FavoriteStage) {
     const { bili_jct: csrf } = this.requireLogin()

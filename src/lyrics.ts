@@ -1,4 +1,4 @@
-import type { Capabilities, Lyrics } from '../sdk/coda'
+import type { Capabilities, Lyrics, Song } from '../sdk/coda'
 import { Client, code, list, type Row, web } from './client'
 import { identity, text, view } from './tracks'
 
@@ -93,13 +93,39 @@ async function lyricTracks(api: Client, rows: Row[], duration: number): Promise<
   return out
 }
 
-export function lyrics(api: Client): NonNullable<Capabilities['lyrics@1']> {
-  async function load(bvid: string, cid: string): Promise<Lyrics> {
+// Coda Android 0.1.7 asks for the current recording again after getLyrics,
+// using 20 hits at offset 0. Its search UI asks for 30. The SDK has no
+// purpose field, so also require the same title/credit and a short window.
+// Keep the real BV+CID and version, never infer lyrics from the search term.
+export class LyricLookups {
+  private recent?: { song: Song; terms: Set<string>; until: number }
+
+  remember(song: Song) {
+    const title = song.title.trim().replace(/\s+/g, ' ')
+    const artist = typeof song.artists === 'string' ? song.artists.split(' / ')[0] : song.artists?.[0]?.name
+    const tags = song.data?.versions
+    const suffix = Array.isArray(tags) ? '（' + tags.filter(t => t !== 'MV').join('·') + '）' : ''
+    const base = suffix && title.endsWith(suffix) ? title.slice(0, -suffix.length).trim() : title
+    const terms = new Set([title, base].filter(Boolean))
+    if (artist) for (const name of [...terms]) terms.add((name + ' ' + artist).trim().replace(/\s+/g, ' '))
+    this.recent = { song, terms, until: Date.now() + 3000 }
+  }
+
+  take(keyword: string, limit: number, offset: number) {
+    const entry = this.recent
+    if (!entry || limit !== 20 || offset !== 0) return
+    if (entry.until <= Date.now()) { this.recent = undefined; return }
+    if (entry.terms.delete(keyword)) return entry.song
+  }
+}
+
+export function lyrics(api: Client, lookups?: LyricLookups): NonNullable<Capabilities['lyrics@1']> {
+  async function load(bvid: string, cid: string): Promise<Lyrics | undefined> {
     const video = await view(api, bvid)
     const part = list(video.pages).find(p => String(p.cid) === cid)
-    if (!part) return {}
+    if (!part) return
     const duration = Number(part.duration)
-    if (!Number.isFinite(duration) || duration <= 0) return {}
+    if (!Number.isFinite(duration) || duration <= 0) return
     if (video.pages.length === 1 && (label.test(video.desc) || /^\s*\[(?:ti|ar):[^\]\n]+\]/im.test(video.desc))) {
       const embedded = lrc(video.desc, duration)
       if (embedded) return { lrc: embedded }
@@ -117,13 +143,17 @@ export function lyrics(api: Client): NonNullable<Capabilities['lyrics@1']> {
       } catch (e) { if (!['network', 'unavailable', 'not-found'].includes(code(e) || '')) throw e }
     }
     const data = await api.get('player/wbi/v2', { bvid, cid }, { sign: true, ttl: 300000 })
-    if (String(data.cid) !== cid || data.bvid !== bvid || data.need_login_subtitle) return {}
+    if (String(data.cid) !== cid || data.bvid !== bvid) return
+    if (data.need_login_subtitle) return {}
     return lyricTracks(api, list(data.subtitle?.subtitles), duration)
   }
   return {
     async getLyrics(song) {
       const { bvid, cid } = identity(api, song)
-      return api.memo('lyrics:' + bvid + ':' + cid, 0, () => load(bvid, cid))
+      const result = await api.memo('lyrics:' + bvid + ':' + cid, 0, () => load(bvid, cid))
+      api.check()
+      if (result && !result.lrc && song.title) lookups?.remember(song)
+      return result ?? {}
     }
   }
 }

@@ -521,6 +521,12 @@ test('cancelling a pending safety challenge prevents a late SMS send', async () 
   app.close()
 })
 
+function assertAndroidFailure(error, category) {
+  const mapped = { 'risk-control': 'refused', 'csrf-failed': 'rejected' }[category]
+  assert.equal(error.code, mapped || category)
+  if (mapped) assert.equal(error.details.category, category)
+}
+
 test('favorite denials keep the original stage and both codes without replay, logout or leaked response fields', async () => {
   for (const [http, status, data, kind, text, wait, message] of [
     [200, -101, {}, 'auth-required', /登录状态已失效/],
@@ -552,7 +558,7 @@ test('favorite denials keep the original stage and both codes without replay, lo
     try {
       await app.cap('auth').restoreSession(logged)
       for (let i = 0; i < 2; i++) await assert.rejects(app.cap('library').getUserPlaylists(), e => {
-        assert.equal(e.code, kind)
+        assertAndroidFailure(e, kind)
         assert.match(e.message, text)
         assert.equal(e.details.stage, 'created')
         assert.equal(e.details.httpStatus, http)
@@ -688,7 +694,7 @@ test('UP, search, login, and recommendations isolate denials and never treat a m
     try {
       await app.cap('auth').restoreSession(logged)
       for (let i = 0; i < 2; i++) await assert.rejects(call(app), e => {
-        assert.equal(e.code, expected, stage)
+        assertAndroidFailure(e, expected)
         assert.equal(e.details.stage, stage)
         assert.equal(e.details.httpStatus, http)
         assert.equal(e.details.biliCode, biliCode)
@@ -754,11 +760,94 @@ test('account checks share throttling only for the same session', async () => {
   })
   try {
     const auth = app.cap('auth')
-    await Promise.all([assert.rejects(auth.getProfile(logged), { code: 'csrf-failed' }),
-      assert.rejects(auth.getMembership(logged), { code: 'csrf-failed' })])
+    const csrf = e => {
+      assertAndroidFailure(e, 'csrf-failed')
+      assert.equal(e.details.code, -111)
+      assert.equal(e.details.stage, 'account')
+      return true
+    }
+    await Promise.all([assert.rejects(auth.getProfile(logged), csrf), assert.rejects(auth.getMembership(logged), csrf)])
     assert.equal(await auth.validate(logged), 'unknown')
     assert.equal(calls, 1)
     assert.equal(await auth.validate({ ...logged, SESSDATA: 'fresh' }), 'valid')
     assert.equal(calls, 2)
+  } finally { app.close() }
+})
+
+test('Android lyric follow-ups reuse only the just-checked recording and do not block the four search tabs', async () => {
+  const remote = []
+  const item = { ...song, title: '曲名（翻唱·现场）', artists: [{ name: '歌手' }], data: { versions: ['翻唱', '现场'] } }
+  const app = load(async url => {
+    if (url.includes('/view')) return ok(video)
+    if (url.includes('/nav')) return ok(nav)
+    if (url.includes('/player/wbi/v2')) return ok({ bvid, cid: 42 })
+    if (url.includes('s.search.bilibili.com')) return ok({ tag: [{ value: '手动搜索' }] })
+    const params = new URL(url).searchParams
+    remote.push([params.get('keyword'), params.get('search_type')])
+    return ok({ result: [{ ...video, title: '线上结果', videos: 1, duration: 100 }] })
+  })
+  try {
+    await app.cap('auth').restoreSession(logged)
+    const search = app.cap('search')
+    assert.equal((await app.cap('lyrics').getLyrics(item)).lrc, undefined)
+    const suggestions = search.suggestions('手动', 8)
+    for (const keyword of ['曲名（翻唱·现场） 歌手', '曲名 歌手', '曲名']) {
+      const page = await search.searchSongs(keyword, 20, 0)
+      assert.equal(page.items[0].id, item.id)
+      assert.equal(page.items[0].title, item.title)
+    }
+    assert.equal(remote.length, 0)
+    assert.equal((await suggestions)[0], '手动搜索')
+    await app.cap('lyrics').getLyrics(item)
+    const [page] = await Promise.all([search.searchSongs('曲名', 30, 0), search.searchArtists('曲名', 20, 0),
+      search.searchPlaylists('曲名', 20, 0), search.searchAlbums('曲名', 20, 0)])
+    assert.equal(page.items[0].title, '线上结果')
+    assert.equal((await search.searchSongs('曲名', 20, 0)).items[0].title, '线上结果')
+    assert.deepEqual(remote.map(row => row[1]).sort(), ['bili_user', 'video'])
+  } finally { app.close() }
+})
+
+test('lyrics cannot intercept unrelated, explicitly scoped, other-session or non-Android searches', async () => {
+  for (const [platform, term, reset] of [['android', '曲名 其他人'], ['android', '全站:曲名'],
+    ['android', '曲名', true], ['ios', '曲名']]) {
+    let attempts = 0
+    const app = load(async url => {
+      if (url.includes('/view')) return ok(video)
+      if (url.includes('/nav')) return ok(nav)
+      if (url.includes('/player/wbi/v2')) return ok({ bvid, cid: 42 })
+      attempts++
+      return ok({ result: [] })
+    }, platform)
+    try {
+      await app.cap('auth').restoreSession(logged)
+      await app.cap('lyrics').getLyrics(song)
+      if (reset) await app.cap('auth').restoreSession(logged)
+      const page = await app.cap('search').searchSongs(term, 20, 0)
+      assert.equal(page.items.length, 0)
+      assert.equal(attempts, 1)
+    } finally { app.close() }
+  }
+})
+
+test('a search denial is reported once with Android-compatible diagnostics and no retry across tabs', async () => {
+  let sent = 0
+  const notices = []
+  const app = load(async () => {
+    sent++
+    return Response.json({ code: -412, message: 'secret' }, { status: 412 })
+  }, 'android', { toast(message) { notices.push(message) } })
+  try {
+    await app.cap('auth').restoreSession(logged)
+    const search = app.cap('search')
+    const results = await Promise.allSettled(['searchSongs', 'searchArtists', 'searchAlbums', 'searchPlaylists']
+      .map(method => search[method]('private_keyword', 20, 0)))
+    for (const { reason } of results) {
+      assertAndroidFailure(reason, 'risk-control')
+      assert.equal(reason.details.httpStatus, 412)
+      assert.equal(reason.details.code, -412)
+      assert.doesNotMatch(reason.message + JSON.stringify(reason.details), /secret|private_keyword|B站验证/)
+    }
+    assert.equal(sent, 1)
+    assert.equal(notices.length, 1)
   } finally { app.close() }
 })

@@ -1,5 +1,6 @@
 import type { Album, Artist, Capabilities, Page, Playlist, Song } from '../sdk/coda'
 import { Client, code, list, numberId, SUGGEST, type Row } from './client'
+import type { LyricLookups } from './lyrics'
 import { verifyCommand } from './verification'
 import { favoriteContents } from './favorites'
 import { creditKey } from './metadata'
@@ -112,7 +113,12 @@ export async function videoCards(api: Client, hits: Row[]) {
   })
 }
 
-export function search(api: Client): NonNullable<Capabilities['search@1']> {
+const searchPath = 'web-interface/search/type'
+function searchParams(keyword: string, page = 1, user = false, all = false) {
+  return { keyword, page, page_size: 20, search_type: user ? 'bili_user' : 'video', ...(!user && !all ? { tids: 3 } : {}) }
+}
+
+export function search(api: Client, lookups?: LyricLookups): NonNullable<Capabilities['search@1']> {
   let suggestion = 0
   async function find(input: string, limit: number, offset: number, kind: 'video' | 'album' | 'artist' = 'video') {
     const user = kind === 'artist'
@@ -120,10 +126,7 @@ export function search(api: Client): NonNullable<Capabilities['search@1']> {
     const keyword = input.replace(/^(?:音乐|全站|music|all)[:：]\s*/i, '')
     const size = 20, page = Math.floor(offset / size) + 1
     if (!keyword || limit <= 0) return { rows: [], total: 0, hasMore: false, known: undefined }
-    const data = await api.get('web-interface/search/type', {
-      keyword, page, page_size: size, search_type: user ? 'bili_user' : 'video',
-      ...(!user && !all ? { tids: 3 } : {})
-    }, { ttl: 300000, search: input })
+    const data = await api.get(searchPath, searchParams(keyword, page, user, all), { ttl: 300000, search: input })
     const start = offset % size
     const hits = list(data.result).slice(0, size)
     const full = user ? hits : await videoCards(api, hits)
@@ -159,9 +162,15 @@ export function search(api: Client): NonNullable<Capabilities['search@1']> {
   }
   return {
     async searchSongs(input, limit, offset) {
-      suggestion++
+      api.check()
       let keyword = normalize(input)
       if (!keyword || !limit || favorite.test(keyword)) return slice([], 0, 0)
+      const recent = keyword !== verifyCommand && !direct.test(keyword) && !/^(?:音乐|全站|music|all)[:：]/i.test(keyword)
+        ? lookups?.take(keyword, limit, offset) : undefined
+      // Background matching must not cancel the user's pending suggestions.
+      // Real cached or in-flight catalogue results take precedence.
+      if (!recent) suggestion++
+      else if (!api.hasCached(searchPath, searchParams(keyword))) return slice([recent], offset, limit)
       if (keyword === verifyCommand) {
         if (offset) return slice([], 0, 0)
         keyword = await api.verification.open()

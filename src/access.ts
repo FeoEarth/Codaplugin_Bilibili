@@ -71,7 +71,9 @@ function scope(stage: Stage) {
 
 export function details({ stage, httpStatus, biliCode }: Diagnostics) {
   return { stage, ...(httpStatus == null ? {} : { httpStatus, status: httpStatus }),
-    ...(biliCode == null ? {} : { biliCode }) }
+    ...(biliCode == null ? {} : { biliCode }),
+    // Android's log exporter accepts only small numeric business codes in details.code.
+    ...(biliCode != null && Math.abs(biliCode) <= 999 ? { code: biliCode } : {}) }
 }
 
 export function diagnosticText({ stage, httpStatus, biliCode }: Diagnostics) {
@@ -99,6 +101,13 @@ export class Access {
     // Android and Windows replace some plugin errors with a generic sign-in prompt.
     if (notify && ['android', 'windows'].includes(this.coda.device.platform)) {
       try { this.coda.ui?.toast?.(message) } catch { /* UI may be denied during sync. */ }
+    }
+    // The Android exporter otherwise collapses both cases to "other".
+    // Keep the precise category in details and leave CDN routing errors internal.
+    if (String(this.coda.device.platform) === 'android' && stage !== 'media' &&
+        (code === 'risk-control' || code === 'csrf-failed')) {
+      throw this.coda.sources.error(code === 'risk-control' ? 'refused' : 'rejected', message,
+        { ...details(issue), category: code })
     }
     throw this.coda.sources.error(code, message, details(issue))
   }
