@@ -781,6 +781,7 @@ test('failed favorites writes leave the last successful folder and login intact'
 test('incomplete favorite lists and server errors do not become empty libraries or trigger a retry', async () => {
   for (const [response, code] of [
     [ok({}), 'invalid-response'], [ok({ list: [], count: 3 }), 'invalid-response'],
+    [ok({ list: [null, {}] }), 'invalid-response'], [ok({ list: [{ id: 1, mid: 25 }] }), 'invalid-response'],
     [new Response('service unavailable', { status: 503 }), 'network']
   ]) {
     let attempts = 0
@@ -792,6 +793,26 @@ test('incomplete favorite lists and server errors do not become empty libraries 
       assert.equal(attempts, 1)
     } finally { app.close() }
   }
+})
+
+test('terminal string flags stop pagination and broken video rows cannot clear saved songs', async () => {
+  let requests = 0
+  const app = load(async url => {
+    requests++
+    if (url.includes('created/list-all')) return ok({ list: [{ id: 1, mid: 24, attr: 0 }] })
+    if (url.includes('collected/list')) return ok({ list: null, count: '0', has_more: '0' })
+    return ok({ info: { id: 1, media_count: 1 }, medias: [{ type: 2, attr: 0 }], has_more: '0' })
+  }, 'ios')
+  try {
+    await app.cap('auth').restoreSession(logged)
+    const lib = app.cap('library')
+    const [card] = await lib.getUserPlaylists()
+    assert.equal(card.id, 'fav:1')
+    assert.equal(card.trackCount, undefined)
+    await assert.rejects(lib.getLikedSongs(), e => e.code === 'invalid-response' &&
+      e.details.stage === 'contents' && e.details.httpStatus === 200 && e.details.biliCode === 0)
+    assert.equal(requests, 3)
+  } finally { app.close() }
 })
 
 test('UP, search, login, and recommendations isolate denials and never treat a missing challenge as a verification page', async () => {

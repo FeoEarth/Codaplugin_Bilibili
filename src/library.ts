@@ -1,7 +1,7 @@
 import type { Capabilities, Playlist, Song } from '../sdk/coda'
 import { Client, code, list, numberId, type Row } from './client'
 import { aidOf, image, mapLimited, text } from './tracks'
-import { favoriteContents, favoriteCover, favoritePage, favorites as options } from './favorites'
+import { favoriteContents, favoriteCover, favoritePage, incomplete, favorites as options } from './favorites'
 import { collectionDetail } from './catalog'
 
 function folder(row: Row, owned: boolean): Playlist {
@@ -9,21 +9,31 @@ function folder(row: Row, owned: boolean): Playlist {
   const season = row.type === 21 && mid
   return {
     id: season ? 'season:' + mid + ':' + row.id : 'fav:' + row.id,
-    title: text(row.title), ownerId: mid, trackCount: owned && row.media_count === 0 ? 0 : undefined,
+    title: text(row.title), ownerId: mid, trackCount: owned && (row.media_count === 0 || row.media_count === '0') ? 0 : undefined,
     coverUrl: image(row.cover), creatorName: text(row.upper?.name), creatorAvatarUrl: image(row.upper?.face),
     description: text(row.intro), isOwned: owned, isSubscribed: !owned,
     isLiked: owned && Number.isInteger(row.attr) && (row.attr & 2) === 0
   }
 }
 
-async function pages(read: (p: number) => Promise<Row>, key: string) {
+function folderRows(api: Client, data: Row, owner?: string) {
+  // A missing or unusable index must never overwrite a saved library.
+  const { list: raw, count, has_more, diagnostics } = data
+  if (raw === null && !has_more && (count === 0 || count === '0')) return []
+  if (!Array.isArray(raw) || (!raw.length && (has_more || Number(count) > 0))) incomplete(api, diagnostics)
+  const rows = list(raw).filter(r => numberId(r.id) && (!owner || String(r.mid) === owner))
+  if (raw.length && !rows.length) incomplete(api, diagnostics)
+  return rows
+}
+
+async function pages(api: Client, read: (p: number) => Promise<Row>) {
   const rows: Row[] = []
   for (let p = 1; ; p++) {
     const result = await read(p)
-    const items = list(result[key])
+    const items = folderRows(api, result)
     rows.push(...items)
     if (!result.has_more) return rows
-    if (!items.length || p >= 100) throw new Error('收藏夹未能完整读取')
+    if (p >= 100) incomplete(api, result.diagnostics)
   }
 }
 
@@ -35,7 +45,7 @@ export function library(api: Client, chart: (id: string) => Promise<Song[]>) {
   async function own() {
     const { userid } = api.requireLogin()
     const data = await api.get('v3/fav/folder/created/list-all', { up_mid: userid }, { ...options, favorite: 'created' })
-    return list(data.list).filter(r => numberId(r.id) && String(r.mid) === userid)
+    return folderRows(api, data, userid)
   }
   async function playlistCover(playlist: Playlist): Promise<string | null> {
     const cover = image(playlist.coverUrl)
@@ -62,15 +72,15 @@ export function library(api: Client, chart: (id: string) => Promise<Song[]>) {
     const covers = new Map<string, string>()
     if (missing.length) {
       try {
-        const rows = await pages(pn => api.get('v3/fav/folder/created/list',
-          { up_mid: userid, pn, ps: 20, platform: 'web' }, { ...options, favorite: 'covers' }), 'list')
+        const rows = await pages(api, pn => api.get('v3/fav/folder/created/list',
+          { up_mid: userid, pn, ps: 20, platform: 'web' }, { ...options, favorite: 'covers' }))
         for (const row of rows) {
           const cover = image(row.cover)
           if (cover && String(row.mid) === userid) covers.set(String(row.id), cover)
         }
       } catch (e) { optionalCardError(e) }
     }
-    const result = [...created.map(row => folder(row, true)), ...saved.filter(r => numberId(r.id)).map(r => folder(r, false))]
+    const result = [...created.map(row => folder(row, true)), ...saved.map(r => folder(r, false))]
     for (const p of result) if (p.isOwned && !p.coverUrl) p.coverUrl = covers.get(p.id.slice(4))
     // media_count counts saved resources, not the tracks Coda displays.
     await mapLimited(result.filter(p => p.trackCount !== 0), async p => {
@@ -80,7 +90,7 @@ export function library(api: Client, chart: (id: string) => Promise<Song[]>) {
         p.coverUrl ??= detail.playlist.coverUrl
       } catch (e) {
         optionalCardError(e)
-        if (code(e) === 'invalid-response') {
+        if (code(e) !== 'not-found') {
           const previous = lastCards.get(p.id)
           p.trackCount = previous?.trackCount
           p.coverUrl ??= previous?.coverUrl
@@ -120,8 +130,8 @@ export function library(api: Client, chart: (id: string) => Promise<Song[]>) {
     async getUserPlaylists() {
       const { userid } = api.requireLogin()
       const created = await own()
-      const saved = await pages(pn => api.get('v3/fav/folder/collected/list',
-        { up_mid: userid, pn, ps: 20, platform: 'web' }, { ...options, favorite: 'collected' }), 'list')
+      const saved = await pages(api, pn => api.get('v3/fav/folder/collected/list',
+        { up_mid: userid, pn, ps: 20, platform: 'web' }, { ...options, favorite: 'collected' }))
       return summaries(created, saved, userid)
     },
     async getLikedSongs() { return (await playlistDetail(folder(await mine(), true))).songs }

@@ -189,15 +189,14 @@ export class Access {
     if (stage === 'smsLogin' && data?.status !== 0)
       fail('rejected', '哔哩哔哩未确认登录，请稍后再试')
     if (stage === 'smsCaptcha' && !data) fail('invalid-response', '未取得短信安全验证信息')
-    // A missing list must not replace an existing library with an empty one.
-    const incomplete = (rows: unknown, count: unknown) => Array.isArray(rows)
-      ? rows.length === 0 && (Number(count) > 0 || data?.has_more)
-      : !(rows === null && count === 0 && !data?.has_more)
-    if (['created', 'collected', 'covers'].includes(stage) && incomplete(data?.list, data?.count))
-      fail('invalid-response', '列表不完整，请稍后再试')
-    // A resource page needs its requested ID and page number to distinguish
-    // an empty folder from a missing page. Keep the diagnostics for that check.
-    if (stage === 'contents') return { ...data, diagnostics }
+    if (['created', 'collected', 'covers', 'contents'].includes(stage)) {
+      // Some responses encode a terminal page as "0", which is truthy in JS.
+      const more = data?.has_more
+      if (more != null && ![true, false, 0, 1, '0', '1'].includes(more))
+        fail('invalid-response', '分页信息异常，请稍后再试')
+      const has_more = more === true || more === 1 || more === '1'
+      return { ...data, has_more, diagnostics }
+    }
     return data ?? {}
   }
 }

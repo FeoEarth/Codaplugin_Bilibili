@@ -2,7 +2,7 @@
   "coda": 1,
   "id": "bilibili",
   "name": "Bilibili",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "author": "FeoEarth",
   "description": {
     "zh-Hans": "听哔哩哔哩音乐区、热歌、合集与多 P 视频，支持短信登录、扫码登录和收藏夹同步。",

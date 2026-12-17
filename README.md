@@ -12,7 +12,7 @@
 https://raw.githubusercontent.com/FeoEarth/Codaplugin_Bilibili/main/index.json
 ```
 
-iOS、macOS、Android 和 Windows 共用同一个插件包。也可以[下载 1.2.5 安装包](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.2.5/bilibili.codaplugin)手动导入。需要 Coda 插件宿主 0.1.7 或以上，并允许插件访问声明的 API 和媒体域名。
+iOS、macOS、Android 和 Windows 共用同一个插件包。也可以[下载 1.2.6 安装包](https://github.com/FeoEarth/Codaplugin_Bilibili/releases/download/v1.2.6/bilibili.codaplugin)手动导入。需要 Coda 插件宿主 0.1.7 或以上，并允许插件访问声明的 API 和媒体域名。
 
 **iOS 和 macOS 播放**　插件通过 B 站的 `grpc.biliapi.net` 获取同一条音轨的移动端地址，先检查能否起播和拖动，再交给原生播放器。这个接口不接收你的登录 Cookie。
 

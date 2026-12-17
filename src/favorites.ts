@@ -5,23 +5,25 @@ import { bv, image, songs, track } from './tracks'
 
 export const favorites = { group: 'fav', ttl: 30000 }
 
-function incomplete(api: Client, diagnostics: Diagnostics): never {
+export function incomplete(api: Client, diagnostics: Diagnostics): never {
+  const reason = diagnostics.stage === 'contents' ? 'B站未返回完整的收藏夹内容' : 'B站未返回完整的收藏夹列表'
   throw api.coda.sources.error('invalid-response',
-    'B站未返回完整的收藏夹内容，请稍后刷新' + diagnosticText(diagnostics), details(diagnostics))
+    reason + '，请稍后刷新' + diagnosticText(diagnostics), details(diagnostics))
 }
 
 export async function favoritePage(api: Client, id: string, pn = 1) {
   const media_id = numberId(id)
   if (!media_id) api.fail('not-found', '收藏夹编号无效')
   const data = await api.get('v3/fav/resource/list', { media_id, pn, ps: 20, platform: 'web' }, { ...favorites, favorite: 'contents' })
-  const { info, medias, diagnostics } = data
+  const { info, medias, has_more, diagnostics } = data
   if (!numberId(info?.id)) incomplete(api, diagnostics)
   if (String(info.id) !== media_id) api.fail('not-found', '收藏夹不存在或无权访问')
-  const more = data.has_more
-  if (more != null && ![true, false, 0, 1, '0', '1'].includes(more)) incomplete(api, diagnostics)
-  const has_more = more === true || more === 1 || more === '1'
   const rows = list(medias)
   if (medias != null && (!Array.isArray(medias) || rows.length !== medias.length)) incomplete(api, diagnostics)
+  // Expired videos may lack a BV. A malformed active row must not silently
+  // turn a populated folder into an empty or truncated list.
+  if (rows.some(r => (!r.attr && !Number.isInteger(r.type)) || (available(r) && !bv(r.bvid || r.bv_id))))
+    incomplete(api, diagnostics)
   // Bilibili can omit medias on an empty folder. An empty later page, even
   // with a zero count, cannot confirm the preceding page's has_more flag.
   let missingCount = 0
@@ -64,13 +66,16 @@ async function playbackList(api: Client, id: string, first: Row[], missingCount:
     const data = await api.get('v2/medialist/resource/list', {
       type: 3, biz_id: id, ps: 100, oid, otype, with_current: false, direction: false, desc: true, sort_field: 1
     }, { ...favorites, ttl: 0, favorite: 'playback' })
-    const rows = list(data.media_list)
     // The last cursor can legitimately return media_list: null and has_more: false.
     if (typeof data.has_more !== 'boolean' || !('media_list' in data) ||
         (data.media_list != null && !Array.isArray(data.media_list))) return
+    const rows = list(data.media_list)
+    if (rows.length !== (data.media_list?.length ?? 0)) return
     for (const row of rows) {
+      if (!Number.isInteger(row.type)) return
+      if (row.type !== 2 && row.type !== 12) continue
       const bvid = bv(row.bv_id || row.bvid)
-      if (!bvid || (row.type !== 2 && row.type !== 12)) continue
+      if (!bvid) return
       const pages = list(row.pages)
       if (!pages.length || pages.length !== Number(row.page)) return
       if (recovered) {
@@ -105,7 +110,7 @@ async function playbackList(api: Client, id: string, first: Row[], missingCount:
 }
 
 function videos(data: Row): Row[] {
-  return list(data.medias).filter(available).map(r => ({ ...r, bvid: r.bvid || r.bv_id })).filter(r => bv(r.bvid))
+  return list(data.medias).filter(available).map(r => ({ ...r, bvid: r.bvid || r.bv_id }))
 }
 
 // Cards and details must see the same snapshot, including skipped uploads,
@@ -132,7 +137,7 @@ export function favoriteContents(api: Client, id: string) {
       if (first.missingCount) incomplete(api, first.diagnostics)
       let page = first
       for (let pn = 2; page.has_more; pn++) {
-        if (pn > 100) api.fail('unavailable', '收藏夹未能完整读取')
+        if (pn > 100) incomplete(api, page.diagnostics)
         page = await favoritePage(api, id, pn)
         rows.push(...videos(page))
       }
